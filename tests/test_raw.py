@@ -79,7 +79,6 @@ class RawInputsTests(unittest.TestCase):
         _, output = self.run_cli(self.combined, 'metadata', both=True)
         data = json.loads(Path(str(output) + '.json').read_text())
         self.assertTrue(data['both_strands'])
-        self.assertEqual(data['reference_mode'], 'exact')
         self.assertEqual([job['inputs']['strand'] for job in data['jobs']], ['plus', 'minus'])
         for job in data['jobs']:
             for key, path in self.combined.items():

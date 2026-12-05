@@ -119,9 +119,9 @@ vector<ScoreSource::ByteRange> index_emissions(const string &path, int length) {
 }
 }
 
-ScoreSource::ScoreSource(const vector<char> &seq, const vector<vector<double>> &trans,
+ScoreSource::ScoreSource(const vector<char> &seq,
                          const string &emissions, const array<string, 4> &sparse)
-    : seq_(seq), trans_(trans), emissions_path_(emissions),
+    : seq_(seq), emissions_path_(emissions),
       emission_ranges_(index_emissions(emissions, seq.size())) {
     const int sequence_length = length();
     for (size_t table = 0; table < sparse.size(); ++table) {
@@ -158,7 +158,6 @@ ScoreWindow ScoreSource::window(int first, int last) const {
     last = min(last, length() - 1);
     ScoreWindow result;
     result.seq_ = &seq_;
-    result.trans_ = &trans_;
     result.first_ = first;
     const int count = last - first + 1;
     result.emit_.resize(count);
@@ -203,7 +202,7 @@ ModelInputs ScoreWindow::inputs() const {
                        {sparse_[1].data(), first_, count},
                        {sparse_[2].data(), first_, count},
                        {sparse_[3].data(), first_, count},
-                       *seq_, *trans_};
+                       *seq_};
 }
 
 ModelInputs ScoreCursor::at(int position) {

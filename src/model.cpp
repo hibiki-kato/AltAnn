@@ -2,28 +2,8 @@
 #include "altann.hpp"
 
 // Transition rules preserve the Dmel seven-state decoder, including its finite
-// penalties and motif offsets. All model coordinates are zero-based.
-vector<vector<double>> init_transitions() {
-    vector<vector<double>> trans(NUM_STATES, vector<double>(NUM_STATES, NEG_INF));
-
-    double self_prob = 0.0;
-
-    // Noncoding self
-    trans[0][0] = self_prob;
-
-    // Exon frame cycling: none (self only)
-    trans[1][1] = self_prob;
-    trans[2][2] = self_prob;
-    trans[3][3] = self_prob;
-
-    // Intron states: self only
-    trans[4][4] = self_prob;
-    trans[5][5] = self_prob;
-    trans[6][6] = self_prob;
-
-    return trans;
-}
-
+// penalties and motif offsets. All model coordinates are zero-based. Every state
+// may stay; any other move needs one of the motif rules below.
 int splice_motif_start_0based(int dp_position) {
     return dp_position - 1;
 }
@@ -51,8 +31,7 @@ static bool is_stop_codon(const string &codon) {
     return codon == "TAA" || codon == "TAG" || codon == "TGA";
 }
 
-static double destination_emission(int position, int to,
-                                   const ModelInputs &inputs) {
+double emission(int position, int to, const ModelInputs &inputs) {
     double emission = inputs.emit[position][to];
     // Preserve the legacy TAG/AG overlap convention exactly.
     if (emission <= -1e6 && position > 0 && position + 1 <
@@ -77,7 +56,7 @@ TransitionResult evaluate_transition(
         return result;
     }
 
-    double log_t = inputs.trans[from][to];
+    double log_t = from == to ? 0.0 : NEG_INF;
     const string codon = sequence_codon_ending_at(inputs.seq, position);
     const bool stop = is_stop_codon(codon);
 
@@ -143,7 +122,7 @@ TransitionResult evaluate_transition(
     }
 
     result.transition_score = log_t;
-    result.emission_score = destination_emission(position, to, inputs);
+    result.emission_score = emission(position, to, inputs);
     result.allowed = log_t > NEG_INF && result.emission_score > NEG_INF;
 
     PathMetadata next;
@@ -206,4 +185,11 @@ TransitionResult evaluate_transition(
     }
     result.next_metadata = next;
     return result;
+}
+
+PathMetadata intergenic_metadata(int position, int run_start) {
+    PathMetadata metadata;
+    metadata.inter_len = position - run_start + 1;
+    metadata.predecessor_state = position > run_start ? 0 : position == 0 ? -1 : 1;
+    return metadata;
 }

@@ -1,10 +1,9 @@
 // Adapted from UniAnn by Aleksey Zimin and contributors. See THIRD_PARTY.md.
 #pragma once
-// The compatibility decoder uses seven coarse states and path metadata.
-// Exact local decoding additionally keys states by transition-relevant metadata.
+// Seven DP states: N (intergenic), E0-E2 (exon by codon frame), I0-I2 (intron
+// by the frame of the exon before it). All coordinates are zero-based.
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <cctype>
 #include <cmath>
@@ -25,24 +24,24 @@
 using namespace std;
 static const int NUM_STATES = 7;
 
-static const array<string, NUM_STATES> state_name = {
-    "N", "E0", "E1", "E2", "I0", "I1", "I2"
-};
-
-// This finite sentinel is part of the inherited scoring convention. Baseline
-// decoding deliberately preserves its arithmetic for compatibility.
+// Scores at or below this are forbidden; the model's own penalties are finite.
 static const double NEG_INF = -1e9;
 static const int MIN_INTRON = 40;
 static const int MIN_EXON   = 3;
 static const int MIN_INTER  = 30;
 static const int MIN_SINGLE = 100;
+
+inline bool is_exon(int s) { return s == 1 || s == 2 || s == 3; }
+inline bool is_intron(int s) { return s == 4 || s == 5 || s == 6; }
+
+// Path history that the transition rules read. Only the replay in
+// evaluate_transition uses it; the search tracks segment ages instead.
 struct PathMetadata {
     int intron_len = 0;
     int exon_len = 0;
     int inter_len = 0;
     int exon_from = 0;
-    // The predecessor of the cell carrying this metadata.  The legacy start
-    // rule checks this value to ensure the intergenic run itself came from N.
+    // The state before the cell carrying this metadata.
     int predecessor_state = -1;
     // Spliced coding sequence through position-2, excluding donor/acceptor
     // motifs. Delay by two bases because DP switches follow motif starts.
@@ -75,10 +74,6 @@ struct SpliceJunction {
                acceptor_0based == other.acceptor_0based &&
                strand == other.strand;
     }
-    bool operator<(const SpliceJunction &other) const {
-        return tie(donor_0based, acceptor_0based, strand) <
-               tie(other.donor_0based, other.acceptor_0based, other.strand);
-    }
 };
 
 struct TranscriptAnnotation {
@@ -94,16 +89,8 @@ struct TranscriptAnnotation {
     double score = NEG_INF;
 };
 
-inline bool is_exon(int s) {
-    return (s == 1 || s == 2 || s == 3);
-}
-
-inline bool is_intron(int s) {
-    return (s == 4 || s == 5 || s == 6);
-}
-
-// Producers round emissions to decimal text; retain UniAnn's float storage.
-// Accumulated path scores and position-specific transition scores use double.
+// Emissions are stored as float, as the producers round them to decimal text.
+// Accumulated path scores use double.
 template <class T>
 struct PositionWindow {
     const T *values = nullptr;
@@ -116,7 +103,7 @@ struct PositionWindow {
 };
 
 // Scores are only readable inside one loaded window, addressed by sequence
-// position. Sequence and transition tables stay available for the whole record.
+// position. The sequence stays available for the whole record.
 struct ModelInputs {
     PositionWindow<array<float, NUM_STATES>> emit;
     PositionWindow<double> gt_score;
@@ -124,17 +111,15 @@ struct ModelInputs {
     PositionWindow<double> atg_score;
     PositionWindow<double> stop_score;
     const vector<char> &seq;
-    const vector<vector<double>> &trans;
 };
 
-// One loaded interval of the score tables, with the same layout as ModelInputs.
+// One loaded interval of the score tables.
 class ScoreWindow {
 public:
     ModelInputs inputs() const;
 private:
     friend class ScoreSource;
     const vector<char> *seq_ = nullptr;
-    const vector<vector<double>> *trans_ = nullptr;
     int first_ = 0;
     vector<array<float, NUM_STATES>> emit_;
     array<vector<double>, 4> sparse_;  // GT, AG, ATG, stop
@@ -146,22 +131,19 @@ private:
 class ScoreSource {
 public:
     struct ByteRange { uint64_t begin = numeric_limits<uint64_t>::max(); uint64_t end = 0; };
-    ScoreSource(const vector<char> &seq, const vector<vector<double>> &trans,
-                const string &emissions, const array<string, 4> &sparse);
+    ScoreSource(const vector<char> &seq, const string &emissions, const array<string, 4> &sparse);
     int length() const { return static_cast<int>(seq_.size()); }
     // Interval [first, last], clipped to the sequence. Thread-safe.
     ScoreWindow window(int first, int last) const;
 private:
     struct SparseScores { vector<int> positions; vector<double> values; };
     const vector<char> &seq_;
-    const vector<vector<double>> &trans_;
     string emissions_path_;
     vector<ByteRange> emission_ranges_;
     array<SparseScores, 4> sparse_;
 };
 
-// Forward walk over the sequence, holding one block of scores at a time. Every
-// emission row is parsed and validated once by a complete walk.
+// Forward walk over the sequence, holding one block of scores at a time.
 class ScoreCursor {
 public:
     explicit ScoreCursor(const ScoreSource &source) : source_(source) {}
@@ -197,61 +179,51 @@ struct FlankJunctions {
 };
 FlankJunctions read_flank_junctions(const string &path, int sequence_length);
 
+// Local K grows with the reference's CDS exon count n:
+// min(cap, ceil(base + scale * (exp(rate * (n - 1)) - 1))).
+struct AdaptiveK {
+    double base = 5, scale = 20, rate = 0.1;
+    int cap = 40;
+    int budget(size_t exon_count) const;
+};
+AdaptiveK parse_adaptive_k(const string &spec);
+
 struct Options {
-    int k = 10;
-    // Optional E-only rule; k remains the hard cap used by the exporter.
-    string adaptive_k_spec;
+    int k = 0;  // fixed local K; 0 selects the adaptive rule
+    AdaptiveK adaptive;
     int flank = 1000;
-    // Cap each locus's flank at its reference's coding length (sum of CDS bases).
-    bool flank_cds_cap = false;
-    // A side's flank grows to the far end of the farthest junction leaving the
-    // reference from inside its span, plus pad, at most cap.
+    // A side's flank grows to the far end of the farthest RNA intron leaving
+    // the reference from inside its span, plus pad, at most cap.
     string flank_junctions_filename;
     shared_ptr<const FlankJunctions> flank_junctions;
     int flank_junction_pad = 1000;
-    // Keep an intron only if its reads reach this fraction of the median reads of
-    // the reference's own CDS introns (the file's median when none is present).
+    // Keep an intron only if its reads reach this fraction of the median reads
+    // of the reference's own CDS introns (the file's median when none is present).
     double flank_junction_min_fraction = 0;
-    // Require the intron's end inside the span to fall on a reference CDS exon.
-    bool flank_junction_on_exon = false;
     int flank_junction_cap = 50000;
     int threads = 0;
     string output_filename;
     string report_filename;
     string models_filename;
-    string junctions_filename;
     bool raw = false;
-    // Exact K-best: keep K paths per (coarse state, transition-relevant metadata).
-    bool metadata_states = false;
-    bool coarse_baseline = false;
-    // Replay each exact path with raw metadata and check its score.
-    bool verify_exact = false;
-    // Shared by all concurrent loci; tracebacks that do not fit spill to a
-    // temporary file beside the output.
-    size_t traceback_memory_bytes = size_t(1024) * 1024 * 1024;
-    string spill_dir;
 };
-struct AdaptiveKRule {
-    enum class Family { Fixed, Linear, ShiftedExponential };
-    Family family = Family::Fixed;
-    int cap = 10;
-    double base = 10, scale = 0, rate = 0;
-    int budget(size_t exon_count) const;
-};
-AdaptiveKRule parse_adaptive_k_rule(const string &spec, int cap);
+
 struct Fasta { string id; vector<char> sequence; };
+
 // Run-length encoded state path over a whole sequence.
 class StatePath {
 public:
     StatePath() = default;
-    // Runs in ascending start order; the first run starts at position 0.
+    // Runs in ascending start order.
     StatePath(vector<int> run_starts, vector<int8_t> run_states, int length)
         : run_starts_(std::move(run_starts)), run_states_(std::move(run_states)), length_(length) {}
     int size() const { return length_; }
-    int operator[](int position) const {
-        const auto next = upper_bound(run_starts_.begin(), run_starts_.end(), position);
-        return run_states_[next - run_starts_.begin() - 1];
+    int run_index(int position) const {
+        return static_cast<int>(upper_bound(run_starts_.begin(), run_starts_.end(), position) - run_starts_.begin()) - 1;
     }
+    int operator[](int position) const { return run_states_[run_index(position)]; }
+    // First position of the run containing position.
+    int run_start(int position) const { return run_starts_[run_index(position)]; }
     const vector<int> &run_starts() const { return run_starts_; }
     const vector<int8_t> &run_states() const { return run_states_; }
 private:
@@ -267,42 +239,23 @@ struct LocalPathResult {
     vector<double> start_scores;
 };
 
-// Metadata of the winning N cell at each base, needed for capped windows. An N
-// cell only carries inter_len and its predecessor, and N->N steps just increment
-// inter_len, so only the positions breaking that pattern are stored.
-class NoncodingPrefix {
-public:
-    void append(int position, const PathMetadata &metadata) {
-        if (!anchors_.empty() && metadata.predecessor_state == 0 &&
-            metadata.inter_len == anchors_.back().inter_len + position - anchors_.back().position)
-            return;
-        anchors_.push_back({position, metadata.inter_len, metadata.predecessor_state});
-    }
-    PathMetadata operator[](int position) const {
-        const auto next = upper_bound(anchors_.begin(), anchors_.end(), position,
-            [](int value, const Anchor &anchor) { return value < anchor.position; });
-        const Anchor &anchor = *(next - 1);
-        PathMetadata metadata;
-        metadata.inter_len = anchor.inter_len + position - anchor.position;
-        metadata.predecessor_state = position == anchor.position ? anchor.predecessor_state : 0;
-        return metadata;
-    }
-private:
-    struct Anchor { int position; int inter_len; int predecessor_state; };
-    vector<Anchor> anchors_;
-};
-
-struct Baseline {
-    StatePath states;
-    NoncodingPrefix noncoding_prefix;
-};
 Fasta read_fasta(const string &path);
-vector<vector<double>> init_transitions();
 int splice_motif_start_0based(int);
 int codon_start_0based(int);
+// Emission of state at position, with the TAG/AG convention of the inputs.
+double emission(int position, int state, const ModelInputs &);
+// The model, one transition at a time. The search must agree with it; the
+// reference path and scored models are replayed with it.
 TransitionResult evaluate_transition(int, int, int, const PathMetadata &, const ModelInputs &);
-Baseline decode_baseline(const ScoreSource &);
-Baseline decode_baseline_exact(const ScoreSource &, const Options &);
+// Metadata of an intergenic cell at position in a run that began at run_start.
+PathMetadata intergenic_metadata(int position, int run_start);
+
+// Best path over the whole sequence (exact, K = 1).
+StatePath decode_global(const ScoreSource &);
+// Best K paths over [left, right], both ends in N; the intergenic run at left
+// began at run_start <= left. Paths are in descending score order.
+vector<LocalPathResult> search_paths(int left, int right, int run_start, const ModelInputs &, int k);
+
 vector<TranscriptAnnotation> build_transcript_annotations(const vector<int> &, const vector<int> &, const string &);
 vector<TranscriptAnnotation> build_transcript_annotations(const StatePath &, const string &);
 string intron_chain_key(const TranscriptAnnotation &);
@@ -311,44 +264,8 @@ string classify_splice_difference(const TranscriptAnnotation &, const Transcript
 double splice_site_jaccard(const TranscriptAnnotation &, const TranscriptAnnotation &);
 string tsv_escape_chain(const TranscriptAnnotation &);
 void write_hierarchical_transcript(ostream &, const TranscriptAnnotation &, const string &, const string &);
-void run_model_scoring(const string &, const vector<TranscriptAnnotation> &, const Baseline &, const ScoreSource &, const Options &);
-void run_junction_forcing(const string &, const vector<TranscriptAnnotation> &, const Baseline &, const ScoreSource &, const Options &);
-// allowed_states, when given, holds one state bitmask per window position.
-vector<LocalPathResult> search_paths(int, int, const PathMetadata &, const ModelInputs &, const Options &,
-                                   const vector<uint8_t> *allowed_states = nullptr);
-// Traceback memory shared by the loci decoding at the same time. Reserving never
-// waits: a locus that does not fit spills instead, so decoding order and the
-// number of threads cannot change results or deadlock.
-class TracebackBudget {
-public:
-    explicit TracebackBudget(size_t bytes) : available_(bytes) {}
-    bool try_reserve(size_t bytes) {
-        size_t available = available_.load();
-        while (available >= bytes)
-            if (available_.compare_exchange_weak(available, available - bytes)) return true;
-        return false;
-    }
-    void release(size_t bytes) { available_ += bytes; }
-    size_t available() const { return available_.load(); }
-private:
-    atomic<size_t> available_;
-};
-
-// Traceback spill files go here: --spill-dir, else the output's directory.
-string spill_directory(const Options &);
-
-struct ExactSearchStats {
-    size_t positions = 0;
-    size_t entries = 0;          // retained partial paths summed over positions
-    size_t max_entries_row = 0;
-    size_t max_slots_row = 0;
-    size_t trace_bytes = 0;      // traceback bytes of the last window searched
-    size_t spilled_bytes = 0;    // traceback bytes written to a temporary file
-};
-vector<LocalPathResult> search_paths_exact(int, int, const PathMetadata &, const ModelInputs &,
-                                           const Options &, TracebackBudget &,
-                                           ExactSearchStats *stats = nullptr);
-bool run_local_k_best(const string &, const vector<TranscriptAnnotation> &, const Baseline &, const ScoreSource &, const Options &);
+void run_model_scoring(const string &, const vector<TranscriptAnnotation> &, const StatePath &, const ScoreSource &, const Options &);
+void run_local_k_best(const string &, const vector<TranscriptAnnotation> &, const StatePath &, const ScoreSource &, const Options &);
 
 // Stage the complete output bundle; preserve prior files if publication fails.
 void write_output_bundle(const vector<pair<string, string>> &files);

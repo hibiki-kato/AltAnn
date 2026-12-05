@@ -9,10 +9,9 @@ void run_case(const string &left, const string &right, bool invalid, bool overla
     vector<char> seq(dna.begin(), dna.end());
     vector<array<float, NUM_STATES>> emissions(seq.size());
     vector<double> site(seq.size(), 0);
-    auto trans = init_transitions();
     ModelInputs inputs{{emissions.data(),0,(int)seq.size()}, {site.data(),0,(int)seq.size()},
         {site.data(),0,(int)seq.size()}, {site.data(),0,(int)seq.size()},
-        {site.data(),0,(int)seq.size()},seq,trans};
+        {site.data(),0,(int)seq.size()},seq};
     int start=prefix.size(), donor=start+first.size(), acceptor=donor+intron.size()-2;
     int end=acceptor+2+second.size()-1;
     int state=0; PathMetadata metadata; metadata.inter_len=1;

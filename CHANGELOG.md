@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Replace both decoders by one exact segment search (`src/search.cpp`): Viterbi
+  in which open segments are kept apart only while their age still matters,
+  with one traceback record per segment. Output is byte-identical to the
+  previous exact decoder on S. pombe, Dmel chrX+ and human chr21+; human chr21+
+  takes 20 s instead of 105 s, with no traceback spill. The seven-state decoder,
+  `--metadata-states`, `--coarse-baseline`, `--verify-exact`,
+  `--traceback-memory` and `--spill-dir` are removed.
+
+- Make adaptive K the default (`--adaptive-k 5,20,0.1,40`); `--k N` fixes K.
+  The adaptive-K policy JSON is removed.
+
+- Add `--flank-annotation` and `--junctions` to set flanks from a species
+  annotation and RNA junctions (the 2026-11-27 rule). Remove `--flank-cds-cap`,
+  `--flank-junction-on-exon`, `--force-junctions` and `--flank -1`.
+
+- Remove UniAnn and cnn-mamba contract fixtures, release packaging and the
+  validation reports; the example keeps only its compressed raw inputs.
+
 - Apply `--short-cds-filter` before deduplicating, so a removed model no longer
   hides a later model with the same intron chain. Treat a single-exon model as a
   duplicate only when it overlaps a retained single-exon model of the locus, not

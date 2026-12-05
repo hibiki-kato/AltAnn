@@ -14,9 +14,10 @@ import time
 
 from . import __version__
 from .convert import SEGMENT, convert
-from .policy import load_adaptive_k_policy
+from .flank import flank_rule, write_junctions
 
 ROOT = Path(__file__).resolve().parent.parent
+ADAPTIVE_K = '5,20,0.1,40'
 FILE_KEYS = ('fasta', 'psauron', 'scores', 'emissions', 'gt', 'ag', 'atg', 'stop')
 FILE_HELP = {
     'fasta': 'FASTA containing exactly one sequence.',
@@ -41,20 +42,18 @@ def parser():
                    help='Site probability multiplier before logarithmic scaling, between 1 and 100 (default: exp(1)).')
     d.add_argument('-a', '--all-prob', dest='both_strands', action='store_true',
                    help='Decode both strands from the original FASTA and strand-tagged scores or six-frame probabilities.')
-    d.add_argument('--k', type=int, default=None, help='Retained paths per state (default: 10).')
-    d.add_argument('--adaptive-k-policy', type=Path, help='Opt-in adaptive K policy JSON; --k, if supplied, must match its cap.')
-    d.add_argument('--metadata-states', action='store_true', help='Exact K-best: keep K paths per state and transition-relevant metadata (lengths, exon origin, spliced codon).')
-    d.add_argument('--verify-exact', action='store_true', help=argparse.SUPPRESS)
-    baseline = d.add_mutually_exclusive_group()
-    baseline.add_argument('--exact-baseline', dest='coarse_baseline', action='store_false',
-                          help='Use the exact K=1 reference decoder (default).')
-    baseline.add_argument('--coarse-baseline', action='store_true',
-                          help='Use the seven-state reference decoder for comparisons.')
-    d.set_defaults(coarse_baseline=False)
-    d.add_argument('--spill-dir', type=Path, help='Directory for traceback spill files (default: beside the output).')
+    d.add_argument('--k', type=int, help='Fixed number of local paths per reference gene (default: adaptive K).')
+    d.add_argument('--adaptive-k', metavar='B,S,R,CAP', default=ADAPTIVE_K,
+                   help='Local K = min(CAP, ceil(B + S (exp(R (n - 1)) - 1))) for a reference with n CDS exons '
+                        f'(default: {ADAPTIVE_K}).')
+    d.add_argument('--flank-annotation', type=Path,
+                   help='Annotation of this species (for example EviAnn GFF3) that sets the flank: intron p90 + '
+                        'terminal CDS exon p90; replaces --flank.')
+    d.add_argument('--junctions', type=Path,
+                   help='RNA junction BED (chrom, start, end, name, reads, strand; EviAnn genome.fna.junc.bed). '
+                        'With --flank-annotation, a side also reaches junctions leaving the reference.')
     d.add_argument('--raw', action='store_true',
                    help='Inspect complete genes by path rank, bypassing CDS overlap, length and duplicate filters.')
-    d.add_argument('--traceback-memory', type=int, default=1024, metavar='MB', help='Traceback memory shared by concurrent loci; tracebacks that do not fit spill to a temporary file beside the output (default: 1024).')
     d.add_argument('--segment-overlap', type=int, default=4_000_000)
     d.add_argument('--segment-margin', type=int, default=20_000)
     s = sub.add_parser('score', help='Score supplied CDS models (for example EviAnn isoforms) against the global-best path.')
@@ -217,38 +216,43 @@ def find_core(args):
     return Path(core).resolve()
 
 
+def adaptive_cap(spec):
+    fields = spec.split(',')
+    try:
+        values = [float(x) for x in fields]
+    except ValueError:
+        values = []
+    if len(values) != 4 or not all(math.isfinite(v) and v >= 0 for v in values) or values[0] < 1 \
+            or values[3] != int(values[3]) or not 1 <= values[3] <= 32767:
+        raise ValueError('--adaptive-k needs B,S,R,CAP with B >= 1 and an integer CAP from 1 to 32767')
+    return int(values[3])
+
+
 def decode(args):
-    adaptive_policy = None
-    adaptive_spec = None
-    if getattr(args, 'adaptive_k_policy', None) is not None:
-        policy_path = args.adaptive_k_policy.resolve()
-        adaptive_policy, adaptive_spec = load_adaptive_k_policy(policy_path)
-        if args.k is not None and args.k != adaptive_policy['cap']:
-            raise ValueError('--k must equal the adaptive K policy cap')
-        args.k = adaptive_policy['cap']
-    elif args.k is None:
-        args.k = 10
+    if args.k is not None and not 1 <= args.k <= 32767:
+        raise ValueError('--k must be between 1 and 32767')
+    max_k = args.k if args.k is not None else adaptive_cap(args.adaptive_k)
+    if args.junctions and not args.flank_annotation:
+        raise ValueError('--junctions needs --flank-annotation')
+    flank = flank_rule(args.flank_annotation) if args.flank_annotation else dict(flank=args.flank)
     started = time.monotonic()
-    if not 1 <= args.k <= 32767 or args.flank < 0 or args.segment_overlap < 0 or args.segment_margin < 0:
-        raise ValueError('K must be between 1 and 32767; flank and segment settings must be nonnegative')
-    if args.traceback_memory < 0:
-        raise ValueError('--traceback-memory must be nonnegative')
+    if args.flank < 0 or args.segment_overlap < 0 or args.segment_margin < 0:
+        raise ValueError('Flank and segment settings must be nonnegative')
     threads = thread_count(args)
     job = job_from_args(args)
     core = find_core(args)
     output = args.output.resolve()
     targets = [output, Path(str(output)+'.tsv'), Path(str(output)+'.json')]
     inputs = {Path(v).resolve() for k, v in job.items() if k in FILE_KEYS and v}
-    if adaptive_policy is not None:
-        inputs.add(policy_path)
+    inputs.update(p.resolve() for p in (args.flank_annotation, args.junctions) if p)
     if any(t in inputs or (t.exists() and any(t.samefile(p) for p in inputs)) for t in targets):
         raise ValueError('Output paths must not overwrite input files')
     output.parent.mkdir(parents=True, exist_ok=True)
     metadata = dict(version=__version__, command=sys.argv, threads=threads,
                     reverse=args.reverse, both_strands=args.both_strands, raw=args.raw,
-                    reference_mode='coarse' if args.coarse_baseline else 'exact', jobs=[])
-    if adaptive_policy is not None:
-        metadata['adaptive_k_policy'] = {'source_path': str(policy_path), 'policy': adaptive_policy}
+                    k=args.k if args.k is not None else f'adaptive {args.adaptive_k}', flank=flank,
+                    flank_annotation=str(args.flank_annotation.resolve()) if args.flank_annotation else None,
+                    junctions=str(args.junctions.resolve()) if args.junctions else None, jobs=[])
     with tempfile.TemporaryDirectory(prefix='.altann-', dir=output.parent) as temp:
         temp = Path(temp)
         if job['psauron']:
@@ -270,8 +274,7 @@ def decode(args):
                                    'candidate_end_1based\tfixed_interval_score\treference_fixed_interval_score\t'
                                    'score_delta\tactual_start_score\tintron_chain\treference_intron_chain\t'
                                    'identical_to_reference\tclassification\twindow_start_1based\t'
-                                   'window_end_1based\tinitial_inter_len\tsplice_site_jaccard' +
-                                   ('\tsearch_k' if adaptive_spec is not None else '') + '\n')
+                                   'window_end_1based\tinitial_inter_len\tsplice_site_jaccard\tsearch_k\n')
         for index, job in enumerate(jobs):
             begin = time.monotonic()
             coords, segment = coordinates(job)
@@ -281,20 +284,15 @@ def decode(args):
             raw = work/'paths.gff'
             report = raw.with_suffix('.tsv')
             command = [core, job['fasta'], *(scores[key] for key in ('emissions','gt','ag','atg','stop')),
-                       '--k', args.k, '--flank', args.flank, '--threads', threads, '--output', raw, '--report', report]
-            if adaptive_spec is not None:
-                command.extend(['--adaptive-k', adaptive_spec])
-            command.extend(['--traceback-memory', args.traceback_memory])
+                       '--flank', flank['flank'], '--threads', threads, '--output', raw, '--report', report]
+            command += ['--k', args.k] if args.k is not None else ['--adaptive-k', args.adaptive_k]
+            if args.junctions:
+                junctions = work/'junctions.tsv'
+                write_junctions(args.junctions, junctions, **coords, minus=job['strand'] == 'minus')
+                command += ['--flank-junctions', junctions, '--flank-junction-pad', flank['pad'],
+                            '--flank-junction-cap', flank['cap'], '--flank-junction-min-fraction', 0.1]
             if args.raw:
                 command.append('--raw')
-            if args.metadata_states:
-                command.append('--metadata-states')
-            if args.verify_exact:
-                command.append('--verify-exact')
-            if args.coarse_baseline:
-                command.append('--coarse-baseline')
-            if getattr(args, 'spill_dir', None):
-                command.extend(['--spill-dir', args.spill_dir.resolve()])
             run_process(command, work/'decoder.log', work)
             # Surface the decoder's search summary (time, retained paths).
             with (work/'decoder.log').open() as handle:
@@ -303,7 +301,7 @@ def decode(args):
                         print(f'{segment}\t{job["strand"]}\t{line.rstrip()}', file=sys.stderr)
             converted = work/'converted.gff3'
             stats = convert(raw, segment, job['strand'], converted, work/'stats.json', **coords,
-                            k=args.k, overlap=args.segment_overlap, margin=args.segment_margin, raw=args.raw)
+                            k=max_k, overlap=args.segment_overlap, margin=args.segment_margin, raw=args.raw)
             with report.open() as handle, report_path.open('w' if index == 0 else 'a') as report_out:
                 header = handle.readline()
                 if index == 0:

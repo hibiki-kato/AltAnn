@@ -1,8 +1,6 @@
 """Integration checks for the native decoder and final GFF coordinate mapping.
 
 Run after building: python3 -m unittest discover -s tests -v
-Set ALTANN_REFERENCE_BINARY to a compiled Dmel snapshot to additionally check
-numerical compatibility with the original seven-state implementation.
 """
 
 import csv
@@ -99,41 +97,6 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(Path(str(serial) + ".reference.gff").read_bytes(),
                          Path(str(parallel) + ".reference.gff").read_bytes())
 
-    def test_terminal_partial_gene_clips_window_without_losing_last_reference(self):
-        # A third start without a downstream stop remains in the global state
-        # path but has no complete transcript annotation. Its coding segment
-        # overlaps the requested flank of the second (last complete) reference.
-        partial_start = 1089
-        sequence = list(self.inputs["fasta"].read_text().splitlines()[1])
-        sequence[partial_start:partial_start + 3] = "ATG"
-        self.inputs["fasta"].write_text(">fixture\n" + "".join(sequence) + "\n")
-        with self.inputs["atg"].open("a") as stream:
-            stream.write(f"{partial_start}\t2\n")
-        rows = self.inputs["emissions"].read_text().splitlines()
-        for position in range(partial_start, len(sequence)):
-            rows[position] = f"{position}\t-8\t2\t-8\t-8\t-8"
-        self.inputs["emissions"].write_text("\n".join(rows) + "\n")
-
-        _, serial, serial_report = self.run_core("partial_serial", threads=1, extra=("--coarse-baseline",))
-        _, parallel, parallel_report = self.run_core("partial_parallel", threads=4, extra=("--coarse-baseline",))
-        self.assertEqual(serial.read_bytes(), parallel.read_bytes())
-        self.assertEqual(serial_report.read_bytes(), parallel_report.read_bytes())
-        serial_reference = Path(str(serial) + ".reference.gff")
-        self.assertEqual(serial_reference.read_bytes(),
-                         Path(str(parallel) + ".reference.gff").read_bytes())
-        references = [columns for columns, _ in read_gff(serial_reference)
-                      if columns[2] == "transcript"]
-        self.assertEqual([(int(row[3]), int(row[4])) for row in references],
-                         [(61, 453), (661, 1053)])
-        candidates = read_report(serial_report)
-        self.assertEqual({row["reference_gene_index"] for row in candidates}, {"1", "2"})
-        last_locus = [row for row in candidates if row["reference_gene_index"] == "2"]
-        # N->E occurs at the final ATG base. Pin the window to the preceding N
-        # base, using the same convention as boundaries at complete neighbors.
-        self.assertEqual({int(row["window_end_1based"]) for row in last_locus},
-                         {partial_start + 2})
-        self.assertTrue(any(row["identical_to_reference"] == "1" for row in last_locus))
-
     def test_k_limits_path_ranks(self):
         _, _, report = self.run_core(k=1)
         rows = read_report(report)
@@ -198,20 +161,6 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(read_gff(output), [])
         self.assertEqual(read_report(report), [])
         self.assertEqual(self.run_cli("plus"), [])
-
-    @unittest.skipUnless(os.environ.get("ALTANN_REFERENCE_BINARY"), "Optional original snapshot binary not supplied")
-    def test_original_snapshot_numerical_compatibility(self):
-        _, output, report = self.run_core()
-        baseline = self.work / "baseline.gff"
-        baseline_report = self.work / "baseline.tsv"
-        subprocess.run(
-            [os.environ["ALTANN_REFERENCE_BINARY"], *ordered_inputs(self.inputs),
-             "--local-k-best", "8", "--local-k-flank", "50",
-             "--local-k-output", str(baseline), "--local-k-report", str(baseline_report),
-             "--no-dp-dump"], cwd=self.work, capture_output=True, text=True, check=True,
-        )
-        self.assertEqual(read_report(report), read_report(baseline_report))
-        self.assertEqual(output.read_text(), baseline.read_text())
 
     def run_cli(self, strand, extra=(), check=True):
         output = self.work / f"{strand}.gff3"
@@ -323,21 +272,18 @@ class DecoderTests(unittest.TestCase):
         ranks = re.findall(r"kbest_rank=(\d+)", out.read_text())
         self.assertEqual(ranks, ["2", "4", "6"])
 
-    def test_output_does_not_depend_on_traceback_memory_or_threads(self):
+    def test_output_does_not_depend_on_threads(self):
         _, output, report = self.run_core("baseline")
-        # Budget 0 spills every locus; larger ones hold this small fixture in memory.
-        for threads, megabytes in ((1, 0), (4, 0), (2, 1), (4, 1), (4, 4096)):
-            with self.subTest(threads=threads, megabytes=megabytes):
-                name = f"t{threads}m{megabytes}"
+        for threads in (1, 2, 4):
+            with self.subTest(threads=threads):
+                name = f"t{threads}"
                 subprocess.run(
                     [str(CORE), *ordered_inputs(self.inputs), "--k", "8", "--flank", "50",
-                     "--threads", str(threads), "--traceback-memory", str(megabytes),
-                     "--output", str(self.work / f"{name}.gff"),
+                     "--threads", str(threads), "--output", str(self.work / f"{name}.gff"),
                      "--report", str(self.work / f"{name}.tsv")],
                     capture_output=True, text=True, check=True, cwd=self.work)
                 self.assertEqual(output.read_bytes(), (self.work / f"{name}.gff").read_bytes())
                 self.assertEqual(report.read_bytes(), (self.work / f"{name}.tsv").read_bytes())
-        self.assertFalse(list(self.work.glob(".altann-traceback-*")))
 
     def test_raw_excludes_incompatible_options(self):
         models = self.work / "models.tsv"
