@@ -1,7 +1,7 @@
 {
   "purpose": "Real S.pombe prediction audit reproductions of existing native model junction-stop limitation; no inference or evaluation rerun",
   "genome_provenance": {
-    "path": "/home/hibiki/Dropbox/RA2022/kato/research/Projects/DNA/data/basic_data/Spom/ref/GCF_000002945.2_dataset/ncbi_dataset/data/GCF_000002945.2/GCF_000002945.2_ASM294v3_genomic.fna",
+    "path": "/home/hibiki/Dropbox/RA2022/kato/research/Projects/DNA/data/raw/Spom/ref/GCF_000002945.2_dataset/ncbi_dataset/data/GCF_000002945.2/GCF_000002945.2_ASM294v3_genomic.fna",
     "sha256": "fc3a90996a09d653880aea616e235c878a3224eb678f9d5f099b9d4821b29762"
   },
   "model_run": "AltAnn/example/results/cnn-mamba-spom-validation/gpu-run-20261013",

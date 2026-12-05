@@ -53,7 +53,7 @@ def origin(record):
     attrs = record["attrs"]
     if attrs.get("kbest_origin") == "local_kbest":
         return "candidates"
-    if attrs.get("kbest_origin") == "uniann_best":
+    if attrs.get("kbest_origin") in ("altann_best", "uniann_best"):
         return "baseline"
     return "candidates" if attrs.get("kbest_rank", "0") != "0" else "baseline"
 

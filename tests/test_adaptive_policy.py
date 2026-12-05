@@ -125,7 +125,7 @@ class AdaptivePolicyTest(unittest.TestCase):
         for name,extra in [('fixed',['--k','40']),('adaptive',['--adaptive-k-policy',str(self.path)])]:
             out = self.root/(name+'.gff3')
             cmd = [sys.executable,'-m','altann','decode','--core',str(CORE),
-                   '--metadata-states','--raw','--rerun-viterbi','--flank','50','--threads','2',
+                   '--metadata-states','--raw','--flank','50','--threads','2',
                    '--seqid','fixture','--offset','0','--sequence-length','1200','--output',str(out)]
             for key,flag in [('fasta','fasta'),('emissions','emissions'),('gt','gt'),('ag','ag'),('atg','atg'),('stop','stop')]:
                 cmd += ['--'+flag,str(inputs[key])]

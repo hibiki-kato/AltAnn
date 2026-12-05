@@ -27,17 +27,19 @@ class ExactBaselineTests(unittest.TestCase):
         return subprocess.run([str(CORE), *map(str, INPUTS), *options], capture_output=True, text=True, check=check)
 
     def test_exact_global_path_matches_the_designed_genes_and_the_coarse_path(self):
-        coarse = self.core("--uniann-gff")
-        exact = self.core("--uniann-gff", "--exact-baseline")
-        self.assertEqual(exact.stdout, coarse.stdout)
+        exact_output = self.work / "exact.gff3"
+        coarse_output = self.work / "coarse.gff3"
+        exact = self.core("--output", exact_output, "--report", self.work / "exact.tsv")
+        self.core("--coarse-baseline", "--output", coarse_output, "--report", self.work / "coarse.tsv")
         self.assertIn("exact_baseline\tpositions=1740", exact.stderr)
-        cds = {}
-        for line in exact.stdout.splitlines():
-            fields = line.split("\t")
-            if len(fields) == 9 and fields[2] == "CDS":
-                parent = fields[8].split("Parent=")[1].split(";")[0]
-                cds.setdefault(parent, []).append([int(fields[3]), int(fields[4])])  # UniAnn format: no phase
-        self.assertEqual(sorted(cds.values()), [[interval[:2] for interval in gene] for gene in self.genes])
+        for output in (exact_output, coarse_output):
+            cds = {}
+            for line in Path(str(output) + ".reference.gff").read_text().splitlines():
+                fields = line.split("\t")
+                if len(fields) == 9 and fields[2] == "CDS":
+                    parent = fields[8].split("Parent=")[1].split(";")[0]
+                    cds.setdefault(parent, []).append([int(fields[3]), int(fields[4])])
+            self.assertEqual(sorted(cds.values()), [[interval[:2] for interval in gene] for gene in self.genes])
 
     def test_cli_needs_no_uniann_gff_or_trace(self):
         output = self.work / "exact.gff3"
@@ -65,12 +67,12 @@ class ExactBaselineTests(unittest.TestCase):
         result = self.core("--exact-baseline", "--viterbi-log", DATA / "uniann.spliced.trace",
                            "--output", self.work / "x.gff3", "--report", self.work / "x.tsv", check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--exact-baseline cannot be combined with --viterbi-log", result.stderr)
+        self.assertIn("Unknown option: --viterbi-log", result.stderr)
         result = subprocess.run([sys.executable, "-m", "altann", "decode", "--input", str(DATA), "--core", str(CORE),
                                  "--exact-baseline", "--log", str(DATA / "uniann.spliced.trace"),
                                  "--output", str(self.work / "y.gff3")], cwd=ROOT, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--log cannot be combined with --exact-baseline", result.stderr)
+        self.assertIn("unrecognized arguments: --log", result.stderr)
 
 
 if __name__ == "__main__":

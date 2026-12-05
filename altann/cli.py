@@ -1,10 +1,4 @@
-"""Read existing UniAnn inputs, invoke the native decoder, and export GFF3.
-
-Each run accepts one sequence and its matching probabilities or processed scores.
-Both-strand inputs are prepared as oriented jobs before native decoding.
-The native decoder reads a UniAnn traceback or reruns Viterbi when requested.
-This module maps output coordinates and records provenance.
-"""
+"""Decode and score gene models from sequence and coding and splice scores."""
 import argparse
 import csv
 import json
@@ -23,18 +17,16 @@ from .convert import SEGMENT, convert
 from .policy import load_adaptive_k_policy
 
 ROOT = Path(__file__).resolve().parent.parent
-FILE_KEYS = ('fasta', 'psauron', 'scores', 'emissions', 'gt', 'ag', 'atg', 'stop', 'log', 'best_gff')
+FILE_KEYS = ('fasta', 'psauron', 'scores', 'emissions', 'gt', 'ag', 'atg', 'stop')
 FILE_HELP = {
     'fasta': 'FASTA containing exactly one sequence.',
     'psauron': 'PSAURON CSV with all frame probabilities (PSAURON -a).',
     'scores': 'Site probability table: chrom pos strand type motif prob [rescaled_prob].',
-    'emissions': 'Processed UniAnn emission scores (out.ps.txt).',
+    'emissions': 'Processed emission scores (out.ps.txt).',
     'gt': 'Processed donor transition scores (out.gt.txt).',
     'ag': 'Processed acceptor transition scores (out.ag.txt).',
     'atg': 'Processed start transition scores (out.atg.txt).',
     'stop': 'Processed stop transition scores (out.stop.txt).',
-    'log': 'UniAnn DP/BT log for this exact sequence and scoring model.',
-    'best_gff': 'UniAnn best-path GFF matching the supplied sequence and scores.',
 }
 
 
@@ -42,27 +34,34 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--version', action='version', version=f'AltAnn {__version__}')
     sub = p.add_subparsers(dest='command', required=True)
-    d = sub.add_parser('decode', help='Decode one sequence using PSAURON/site probabilities or processed UniAnn scores.')
+    d = sub.add_parser('decode', help='Decode one sequence using PSAURON/site probabilities or processed scores.',
+                       description='Decode from scores. Standard GFF3 output omits CDS of 50 codons or fewer.')
     add_input_arguments(d)
     d.add_argument('-m', '--mult', type=float, default=2.71828182845905,
                    help='Site probability multiplier before logarithmic scaling, between 1 and 100 (default: exp(1)).')
-    d.add_argument('-a', '--all-prob', dest='both_strands', action='store_true', help='Decode both strands from the original FASTA and strand-tagged processed UniAnn scores, or legacy six-frame PSAURON/site probabilities selected with --psauron or --scores; recompute both reference paths.')
+    d.add_argument('-a', '--all-prob', dest='both_strands', action='store_true',
+                   help='Decode both strands from the original FASTA and strand-tagged scores or six-frame probabilities.')
     d.add_argument('--k', type=int, default=None, help='Retained paths per state (default: 10).')
     d.add_argument('--adaptive-k-policy', type=Path, help='Opt-in adaptive K policy JSON; --k, if supplied, must match its cap.')
-    d.add_argument('--short-cds-filter', action='store_true', help='Exclude models with <=2 exons and <=200 coding bases.')
     d.add_argument('--metadata-states', action='store_true', help='Exact K-best: keep K paths per state and transition-relevant metadata (lengths, exon origin, spliced codon).')
     d.add_argument('--verify-exact', action='store_true', help=argparse.SUPPRESS)
-    d.add_argument('--exact-baseline', action='store_true', help='Take the reference (rank 0) path from exact K=1 metadata-state search instead of the UniAnn decoder; no UniAnn GFF or DP/BT log is read.')
+    baseline = d.add_mutually_exclusive_group()
+    baseline.add_argument('--exact-baseline', dest='coarse_baseline', action='store_false',
+                          help='Use the exact K=1 reference decoder (default).')
+    baseline.add_argument('--coarse-baseline', action='store_true',
+                          help='Use the seven-state reference decoder for comparisons.')
+    d.set_defaults(coarse_baseline=False)
     d.add_argument('--spill-dir', type=Path, help='Directory for traceback spill files (default: beside the output).')
-    d.add_argument('--raw', action='store_true', help='Export every gene of every decoded path, without the CDS-overlap filter or deduplication; rank is the decoder path index.')
+    d.add_argument('--raw', action='store_true',
+                   help='Inspect complete genes by path rank, bypassing CDS overlap, length and duplicate filters.')
     d.add_argument('--traceback-memory', type=int, default=1024, metavar='MB', help='Traceback memory shared by concurrent loci; tracebacks that do not fit spill to a temporary file beside the output (default: 1024).')
     d.add_argument('--segment-overlap', type=int, default=4_000_000)
     d.add_argument('--segment-margin', type=int, default=20_000)
     s = sub.add_parser('score', help='Score supplied CDS models (for example EviAnn isoforms) against the global-best path.')
-    add_input_arguments(s, keys=tuple(k for k in FILE_KEYS if k not in ('psauron', 'scores', 'best_gff')))
+    add_input_arguments(s, keys=tuple(k for k in FILE_KEYS if k not in ('psauron', 'scores')))
     s.add_argument('--models', required=True, type=Path,
                    help='GFF3/GTF-like annotation whose transcript CDS chains are scored; only models on this sequence and orientation are used.')
-    s.set_defaults(both_strands=False, mult=2.71828182845905, psauron=None, scores=None, best_gff=None)
+    s.set_defaults(both_strands=False, mult=2.71828182845905, psauron=None, scores=None)
     r = sub.add_parser('prepare', help='Write decoder inputs (out.ps.txt and site scores) for one oriented sequence '
                                        'from calibrated CNN-Mamba probabilities, without a further temperature.')
     r.add_argument('-f', '--fasta', required=True, type=Path, help='FASTA containing exactly one oriented sequence.')
@@ -90,12 +89,11 @@ def prepare(args):
 def add_input_arguments(d, keys=FILE_KEYS):
     d.add_argument('--input', type=Path, help='Directory containing exactly one sequence and its scores; prefer processed out.ps.txt when present.')
     for key in keys:
-        names = ('--best-gff', '--gff') if key == 'best_gff' else ('--' + key.replace('_', '-'),)
+        names = ('--' + key.replace('_', '-'),)
         if key in ('fasta', 'psauron', 'scores'):
             names += ({'fasta': '-f', 'psauron': '-p', 'scores': '-s'}[key],)
         d.add_argument(*names, type=Path, help=FILE_HELP[key])
     d.add_argument('--reverse', action='store_true', help='Input is already reverse complemented; map output coordinates back and use the negative strand.')
-    d.add_argument('--rerun-viterbi', action='store_true', help='Recompute the reference path from scores instead of requiring a UniAnn GFF and DP/BT log.')
     d.add_argument('--seqid', help='Chromosome identifier used in exported GFF3.')
     d.add_argument('--offset', type=int, help='Zero-based segment start in the original chromosome.')
     d.add_argument('--sequence-length', type=int, help='Full original chromosome length.')
@@ -114,14 +112,9 @@ def unique(directory, patterns, label, required=False):
     return found[0] if found else None
 
 
-def job_from_args(args, require_best=True):
-    """Resolve one input set, keeping both-strand preparation separate."""
+def job_from_args(args):
     if args.both_strands and args.reverse:
         raise ValueError('--reverse cannot be combined with --all-prob')
-    if args.both_strands and args.log:
-        raise ValueError('--log cannot be combined with --all-prob; both reference paths are recomputed')
-    if args.rerun_viterbi and args.log:
-        raise ValueError('--log cannot be combined with --rerun-viterbi')
     job = {key: getattr(args, key).resolve() if getattr(args, key) else None
            for key in FILE_KEYS}
     directory = args.input.resolve() if args.input else (job['fasta'].parent if job['fasta'] else None)
@@ -139,8 +132,6 @@ def job_from_args(args, require_best=True):
     else:
         raw = not any(job[key] for key in processed) and not (directory / 'out.ps.txt').is_file()
     if raw:
-        if args.log:
-            raise ValueError('--log requires processed UniAnn score files')
         if not math.isfinite(args.mult) or not 1 <= args.mult <= 100:
             raise ValueError('--mult must be a finite number between 1 and 100')
         if not job['psauron']:
@@ -152,15 +143,6 @@ def job_from_args(args, require_best=True):
                               ('ag', 'out.ag.txt'), ('atg', 'out.atg.txt'), ('stop', 'out.stop.txt')]:
             if not job[key]:
                 job[key] = unique(directory, (filename,), key, True)
-    if not job['best_gff'] and require_best:
-        job['best_gff'] = unique(directory, ('out.gff', 'uniann.gff', '*.uniann.gff'), 'UniAnn best GFF')
-    if not args.rerun_viterbi and not args.both_strands and not raw:
-        if not job['log']:
-            job['log'] = unique(directory, ('out.err', 'uniann.log', '*.uniann.log', 'run.log'), 'UniAnn DP/BT log')
-        if (require_best and not job['best_gff']) or not job['log']:
-            raise ValueError(('Supply --gff and --log' if require_best else 'Supply --log') +
-                             ' with a matching UniAnn DP/BT trace, '
-                             'or use --rerun-viterbi to recompute the reference path')
     for key in FILE_KEYS:
         if job[key] and not job[key].is_file():
             raise ValueError(f'Missing {key} file: {job[key]}')
@@ -251,16 +233,8 @@ def decode(args):
         raise ValueError('K must be between 1 and 32767; flank and segment settings must be nonnegative')
     if args.traceback_memory < 0:
         raise ValueError('--traceback-memory must be nonnegative')
-    if args.raw and args.short_cds_filter:
-        raise ValueError('--raw cannot be combined with --short-cds-filter')
-    if getattr(args, 'exact_baseline', False):
-        if args.log:
-            raise ValueError('--log cannot be combined with --exact-baseline')
-        args.rerun_viterbi = True
     threads = thread_count(args)
-    job = job_from_args(args, require_best=not getattr(args, 'exact_baseline', False))
-    if getattr(args, 'exact_baseline', False):
-        job['best_gff'] = None
+    job = job_from_args(args)
     core = find_core(args)
     output = args.output.resolve()
     targets = [output, Path(str(output)+'.tsv'), Path(str(output)+'.json')]
@@ -272,8 +246,7 @@ def decode(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     metadata = dict(version=__version__, command=sys.argv, threads=threads,
                     reverse=args.reverse, both_strands=args.both_strands, raw=args.raw,
-                    reference_mode='exact' if getattr(args, 'exact_baseline', False) else
-                    'rerun' if args.rerun_viterbi or args.both_strands or job['psauron'] else 'traceback', jobs=[])
+                    reference_mode='coarse' if args.coarse_baseline else 'exact', jobs=[])
     if adaptive_policy is not None:
         metadata['adaptive_k_policy'] = {'source_path': str(policy_path), 'policy': adaptive_policy}
     with tempfile.TemporaryDirectory(prefix='.altann-', dir=output.parent) as temp:
@@ -311,8 +284,6 @@ def decode(args):
                        '--k', args.k, '--flank', args.flank, '--threads', threads, '--output', raw, '--report', report]
             if adaptive_spec is not None:
                 command.extend(['--adaptive-k', adaptive_spec])
-            if job['log']:
-                command.extend(['--viterbi-log', job['log']])
             command.extend(['--traceback-memory', args.traceback_memory])
             if args.raw:
                 command.append('--raw')
@@ -320,8 +291,8 @@ def decode(args):
                 command.append('--metadata-states')
             if args.verify_exact:
                 command.append('--verify-exact')
-            if getattr(args, 'exact_baseline', False):
-                command.append('--exact-baseline')
+            if args.coarse_baseline:
+                command.append('--coarse-baseline')
             if getattr(args, 'spill_dir', None):
                 command.extend(['--spill-dir', args.spill_dir.resolve()])
             run_process(command, work/'decoder.log', work)
@@ -332,9 +303,7 @@ def decode(args):
                         print(f'{segment}\t{job["strand"]}\t{line.rstrip()}', file=sys.stderr)
             converted = work/'converted.gff3'
             stats = convert(raw, segment, job['strand'], converted, work/'stats.json', **coords,
-                            k=args.k, short_cds_filter=args.short_cds_filter,
-                            overlap=args.segment_overlap, margin=args.segment_margin, best_gff=job['best_gff'],
-                            raw=args.raw)
+                            k=args.k, overlap=args.segment_overlap, margin=args.segment_margin, raw=args.raw)
             with report.open() as handle, report_path.open('w' if index == 0 else 'a') as report_out:
                 header = handle.readline()
                 if index == 0:

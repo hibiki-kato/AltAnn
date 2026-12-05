@@ -55,8 +55,8 @@ class ForcedJunctionTests(unittest.TestCase):
         self.assertEqual(memory.read_bytes(), spilled.read_bytes())
 
     def test_other_output_modes_cannot_silently_override_forcing(self):
-        for mode in ("--raw", "--uniann-gff"):
-            with self.subTest(mode=mode):
-                result, output = self.run_forcing("invalid", mode)
+        for flags in (("--raw",), ("--adaptive-k", "linear,1,1")):
+            with self.subTest(flags=flags):
+                result, output = self.run_forcing("invalid", *flags)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(output.exists())

@@ -1,11 +1,11 @@
-"""Convert original UniAnn probability inputs into oriented decoder scores."""
+"""Convert probability inputs into oriented decoder scores."""
 from contextlib import ExitStack
 import csv
 import math
 import re
 import sys
 
-from .strands import COMPLEMENT, SCORES, read_sequence, split_best
+from .strands import COMPLEMENT, SCORES, read_sequence
 
 
 STOP = -1e6
@@ -224,7 +224,7 @@ def prepare_cnn(fasta, coding, directory, scores=None, multiplier=DEFAULT_MULT):
 
 
 def prepare_raw(job, directory, both=True):
-    """Prepare raw UniAnn inputs and skip strands without a qualifying donor."""
+    """Prepare probability inputs and skip strands without a qualifying donor."""
     header, sequence = read_sequence(job['fasta'])
     seqid, length = header[1:].split()[0], len(sequence)
     frames = read_frames(job['psauron'], seqid, both)
@@ -249,10 +249,9 @@ def prepare_raw(job, directory, both=True):
         work = directory / ('plus' if strand == '+' else 'minus')
         work.mkdir()
         oriented = sequence if strand == '+' else sequence.translate(COMPLEMENT)[::-1]
-        item = dict(job, fasta=work / 'sequence.fna', strand=orientation, log=None,
-                    source_inputs={key: job[key] for key in ('fasta', 'psauron', 'scores', 'best_gff') if job.get(key)})
+        item = dict(job, fasta=work / 'sequence.fna', strand=orientation,
+                    source_inputs={key: job[key] for key in ('fasta', 'psauron', 'scores')})
         item.update({key: work / f'out.{"ps" if key == "emissions" else key}.txt' for key in SCORES})
-        item['best_gff'] = work / 'best.gff3' if both and job.get('best_gff') else job.get('best_gff')
         item['fasta'].write_text(header + '\n' + oriented + '\n')
         write_emissions(oriented, frames[strand], item['emissions'])
         prepared[strand] = (item, math.floor(1000 / maximum[strand] + .5))
@@ -266,12 +265,4 @@ def prepare_raw(job, directory, both=True):
             native_position = position - 1 if strand == '+' else length - position
             score = math.log(value * multiplier + 1e-10) * prepared[strand][1]
             handles[strand, kind].write(f'{native_position}\t{score:.15g}\n')
-    if both and job.get('best_gff'):
-        destinations = {strand: prepared[strand][0]['best_gff'] if strand in prepared else directory / f'skipped-{strand}.gff3'
-                        for strand in ('+', '-')}
-        split_best(job['best_gff'], destinations)
-        # A skipped strand has an empty baseline, so it cannot match supplied features.
-        for strand, path in destinations.items():
-            if strand not in prepared and path.stat().st_size:
-                raise ValueError(f'Supplied GFF contains features for skipped {strand} strand')
     return jobs

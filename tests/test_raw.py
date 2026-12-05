@@ -79,7 +79,7 @@ class RawInputsTests(unittest.TestCase):
         _, output = self.run_cli(self.combined, 'metadata', both=True)
         data = json.loads(Path(str(output) + '.json').read_text())
         self.assertTrue(data['both_strands'])
-        self.assertEqual(data['reference_mode'], 'rerun')
+        self.assertEqual(data['reference_mode'], 'exact')
         self.assertEqual([job['inputs']['strand'] for job in data['jobs']], ['plus', 'minus'])
         for job in data['jobs']:
             for key, path in self.combined.items():
@@ -105,21 +105,6 @@ class RawInputsTests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), forward.read_bytes())
         self.assertEqual(Path(str(output) + '.tsv').read_bytes(),
                          Path(str(forward) + '.tsv').read_bytes())
-
-    def test_supplied_gff_cannot_add_models_on_a_skipped_strand(self):
-        path = self.combined['scores']
-        path.write_text(''.join(line for line in path.read_text().splitlines(keepends=True)
-                                if not ('\t-\tdonor\t' in line)))
-        best = self.work / 'best.gff3'
-        best.write_text('fixture\tUniAnn\ttranscript\t5\t250\t.\t-\t.\tID=wrong\n'
-                        'fixture\tUniAnn\texon\t5\t250\t.\t-\t.\tID=e;Parent=wrong\n')
-        output = self.work / 'invalid-best.gff3'
-        output.write_text('previous output\n')
-        result, _ = self.run_cli(self.combined, 'invalid-best', both=True,
-                                 extra=['--gff', str(best)], check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('features for skipped - strand', result.stderr)
-        self.assertEqual(output.read_text(), 'previous output\n')
 
     def test_both_strands_without_positive_rescaled_donors_produce_empty_outputs(self):
         _, output = self.run_cli(self.combined, 'empty', both=True, extra=['--mult', '1'])

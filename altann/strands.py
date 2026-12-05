@@ -70,18 +70,6 @@ def split_scores(path, destinations, length, emissions=False):
                 raise ValueError(f'Missing {strand} emission positions in {path}: expected {length}, found {counts[strand]}')
 
 
-def split_best(path, destinations):
-    with path.open() as source, destinations['+'].open('w') as plus, destinations['-'].open('w') as minus:
-        handles = {'+': plus, '-': minus}
-        for line in source:
-            if not line.strip() or line.startswith('#'):
-                continue
-            fields = line.rstrip('\r\n').split('\t')
-            if len(fields) != 9 or fields[6] not in handles:
-                raise ValueError(f'Combined best GFF requires nine columns and + or - strands: {path}')
-            handles[fields[6]].write(line.rstrip('\r\n') + '\n')
-
-
 def prepare_both(job, directory):
     directory.mkdir()
     header, sequence = read_sequence(job['fasta'])
@@ -93,14 +81,11 @@ def prepare_both(job, directory):
         work.mkdir()
         fasta = work / 'sequence.fna'
         fasta.write_text(header + '\n' + oriented + '\n')
-        prepared = dict(job, fasta=fasta, strand=strand, log=None,
-                        source_inputs={key: job[key] for key in ('fasta', *SCORES, 'best_gff') if job.get(key)})
+        prepared = dict(job, fasta=fasta, strand=strand,
+                        source_inputs={key: job[key] for key in ('fasta', *SCORES)})
         for key in SCORES:
             prepared[key] = work / f'{key}.txt'
-        prepared['best_gff'] = work / 'best.gff3' if job.get('best_gff') else None
         jobs.append(prepared)
     for key in SCORES:
         split_scores(job[key], {'+': jobs[0][key], '-': jobs[1][key]}, length, emissions=key == 'emissions')
-    if job.get('best_gff'):
-        split_best(job['best_gff'], {'+': jobs[0]['best_gff'], '-': jobs[1]['best_gff']})
     return jobs

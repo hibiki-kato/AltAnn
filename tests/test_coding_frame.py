@@ -46,13 +46,13 @@ class CodingFrameTests(unittest.TestCase):
         self.emissions = [list(map(float32, line.split()[1:6]))
                           for line in (DATA / "out.ps.txt").read_text().splitlines()]
 
-    def decode(self, name, reverse=False, saved=False, gff="uniann.gff3"):
+    def decode(self, name, reverse=False, coarse=False):
         output = self.work / (name + ".gff3")
         command = [sys.executable, "-m", "altann", "decode", "--input", str(DATA),
                    "--core", str(CORE), "--k", "8", "--flank", "50", "--threads", "2",
                    "--output", str(output)]
-        command += (["--gff", str(DATA / gff), "--log", str(DATA / "uniann.spliced.trace")]
-                    if saved else ["--rerun-viterbi"])
+        if coarse:
+            command.append("--coarse-baseline")
         if reverse:
             command += ["--reverse"]
         subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True)
@@ -83,7 +83,7 @@ class CodingFrameTests(unittest.TestCase):
             self.assertEqual(self.emissions[stop][frame + 1], -1000000)
             self.assertEqual(self.emissions[stop][4], -2)
 
-    def test_native_trace_replay_matches_rerun_and_all_three_reference_frames(self):
+    def test_standalone_decode_recovers_all_three_reference_frames(self):
         upstream = [c for c, _ in read_gff(DATA / "uniann.gff3") if c[2] == "CDS"]
         expected = [(a, b, str(phase)) for gene in self.provenance["genes"]
                     for a, b, phase in gene["cds_1based"]]
@@ -93,13 +93,8 @@ class CodingFrameTests(unittest.TestCase):
         self.assertEqual(filtered, expected)
         for reverse in (False, True):
             with self.subTest(reverse=reverse):
-                saved = self.decode("saved", reverse, saved=True)
-                rerun = self.decode("rerun", reverse)
-                filtered_saved = self.decode("filtered", reverse, saved=True, gff="uniann.filtered.gff3")
-                for suffix in ("", ".tsv"):
-                    self.assertEqual(Path(str(saved) + suffix).read_bytes(), Path(str(rerun) + suffix).read_bytes())
-                    self.assertEqual(Path(str(filtered_saved) + suffix).read_bytes(), Path(str(rerun) + suffix).read_bytes())
-                records = read_gff(saved)
+                output = self.decode("decoded", reverse)
+                records = read_gff(output)
                 reference_ids = {attrs["ID"] for _, attrs in records if attrs.get("kbest_rank") == "0"}
                 actual = sorted((int(c[3]), int(c[4]), c[7]) for c, attrs in records
                                 if c[2] == "CDS" and attrs["Parent"] in reference_ids)
@@ -109,7 +104,7 @@ class CodingFrameTests(unittest.TestCase):
                 self.assertEqual({c[6] for c, _ in records}, {"-" if reverse else "+"})
 
     def test_scores_equal_native_path_sum_without_additional_transformation(self):
-        output = self.decode("scores")
+        output = self.decode("scores", coarse=True)
         path = native_path()
         sparse = {name: {int(line.split()[0]): float(line.split()[1])
                          for line in (DATA / f"out.{name}.txt").read_text().splitlines()}

@@ -1,4 +1,4 @@
-# UniAnn input formats
+# AltAnn input formats
 
 AltAnn accepts one FASTA record with processed UniAnn emission and transition
 scores, including scores derived from local coding-frame predictions. Legacy
@@ -37,8 +37,7 @@ Tables allow blank lines and `#` comments, but no un-commented header.
 
 All five score files are required. Use `--input DIRECTORY` to discover their
 conventional names, or supply `--fasta`, `--emissions`, `--gt`, `--ag`, `--atg`,
-and `--stop` explicitly. This mode accepts existing UniAnn inputs and preserves
-the saved GFF/traceback workflow.
+and `--stop` explicitly. Existing scores can be read directly when they follow this format.
 
 Directory discovery prefers processed scores whenever `out.ps.txt` exists,
 including with `-a` and a leftover `psauron_score.csv`. Explicit `--psauron`
@@ -206,16 +205,11 @@ rounding. It transforms site probabilities with `log(prob * mult + 1e-10)`.
 is inferred from its maximum positive transformed donor score. A strand without
 a qualifying donor is skipped. Native score positions are zero based.
 
-Both strands run through the existing seven-state native decoder independently.
-Both global reference paths are recomputed, followed by local K-best decoding.
-No traceback log or baseline GFF is required. `--log` and `--reverse` are rejected
-with `-a`. An optional combined `--gff` must contain records in original genomic
-coordinates; it is split by strand and checked against each computed baseline.
-A skipped strand has an empty baseline and cannot match supplied GFF features.
+Both orientations are decoded independently. Each gets its own exact K=1
+reference and local alternatives.
 
 The frontend merges predictions into one sorted GFF3 in original coordinates.
-CDS phase, segment ownership, score attributes, and intron-chain selection are
-unchanged. The diagnostic TSV has one header and a strand column; minus rows use
+The standard [export selection](../README.md#export-selection) applies to both strands. The diagnostic TSV has one header and a strand column; minus rows use
 reverse-complement coordinates. JSON retains the original input paths for each
 job. Without `-a`, raw inputs prepare only their supplied forward orientation.
 
@@ -225,36 +219,13 @@ Existing processed tables with a strand column also remain accepted with `-a`:
 original sequence; minus frame scores already refer to reverse-complement
 frames. Numeric score text is copied unchanged into the oriented inputs.
 
-## Baseline path and scores (oriented inputs)
+## Baseline path and scores
 
-By default, supply both `--gff` (also accepted as `--best-gff`) and `--log`.
-The log must contain the original UniAnn Viterbi `dp` and `bt` trace for the
-same oriented sequence and score files. Each zero-based position has a `dp`
-row followed by a `bt` row, each with exactly seven integer values. The initial
-traceback row uses `-1`; subsequent predecessors are state indices `0` through
-`6` in model order. A wrapper log containing only progress
-messages or scaling parameters is insufficient. Traceback entries recover the
-baseline path, including its noncoding regions and boundary history. GFF alone
-cannot supply that path.
-
-UniAnn truncates DP scores to integers. AltAnn uses the traceback and replays
-its path with the supplied emission and transition tables to reconstruct
-precise scores. It does not treat the printed integers as exact scores or
-replace the supplied traceback with a newly optimized path. Incompatible or
-incomplete traceback data is rejected. Rounded scores cannot independently
-prove optimality: the supplied traceback is trusted, and its reconstructed
-scores are checked against the log.
-
-The GFF checks the baseline coding structure. It must describe the input
-orientation, including for a reverse run. A filtered GFF is accepted when all
-of its models match the recovered baseline. Incomplete terminal predictions
-are not exported by AltAnn and must be excluded from a supplied reference GFF.
-
-When a matching GFF or traceback log is unavailable, use `--rerun-viterbi`.
-AltAnn then computes a new global baseline using its UniAnn-compatible model.
-`--log` cannot be combined with this mode. A GFF is optional and, if supplied,
-is checked against the computed baseline. The same local K-best search follows either
-baseline source.
+By default AltAnn computes its chromosome-wide rank-0 path with exact K=1
+over states that include transition-relevant metadata. The reference starts
+and ends in N. Local windows reuse its noncoding boundary history and compare
+candidate and reference scores on the same interval. For comparisons,
+`--coarse-baseline` retains one path per coarse state.
 
 ## Orientation and output coordinates (oriented inputs)
 
@@ -263,12 +234,10 @@ Both the base order and the bases must be transformed (A to T, T to A, C to G, G
 For ambiguous IUPAC bases, exchange R with Y, K with M, B with V, and D with H;
 S, W, and N remain unchanged. Apply the same mapping to lowercase bases.
 Generate emissions and transitions for that transformed sequence; do not reuse
-the forward scores. Any supplied UniAnn GFF and Viterbi log must come from the
-same oriented input. AltAnn does not perform these input conversions.
+the forward scores.
 
 Forward is the default. For a reverse run, prepare a reverse-complemented FASTA
-and matching scores externally, then pass `--reverse`. Any supplied GFF and log
-must also use that reverse input's coordinates. The flag changes output
+and matching scores externally, then pass `--reverse`. The flag changes output
 coordinates and strand only. It does not reverse input arrays or infer their
 orientation from filenames.
 
@@ -289,18 +258,13 @@ attributes and sidecars are described in the [output reference](../README.md#out
 The diagnostic TSV uses oriented input coordinates even with `--reverse`;
 the main GFF uses mapped output coordinates.
 
-## Model compatibility
+## Model states
 
-AltAnn uses UniAnn's seven coarse states and retains per-path length and frame
-history. That history does not introduce additional states. Length regulation
-retains the current UniAnn constants: `MIN_INTRON = 40`, `MIN_EXON = 3`,
-`MIN_INTER = 30`, and `MIN_SINGLE = 100`. These are fixed internally, as in
-UniAnn; there are no command-line overrides. The original transition conditions
-determine how each threshold applies.
-
-The native Viterbi model is unchanged between upstream `91477a6` and `6fe3d46`.
-Inputs from a modified UniAnn model may be incompatible with AltAnn's rules.
-See [source provenance](../THIRD_PARTY.md) for the model lineage.
+The seven coarse states are `N, E0, E1, E2, I0, I1, I2`. Alternative
+paths in a coarse state may have different legal successors because the
+transition rules use their length, origin, and spliced-codon history.
+The exact decoder distinguishes those paths using canonical metadata keys.
+The model's Viterbi rules originate in UniAnn. See the [source provenance](../THIRD_PARTY.md).
 
 ## Runtime
 

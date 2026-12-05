@@ -30,7 +30,8 @@ class BothStrandsTests(unittest.TestCase):
                    '--k', '8', '--flank', '50', '--threads', '2', '--output', str(output)]
         for key, value in inputs.items():
             command.extend(['--' + key, str(value)])
-        command += ['--all-prob'] if both else ['--rerun-viterbi']
+        if both:
+            command.append('--all-prob')
         if reverse:
             command += ['--reverse']
         result = subprocess.run([*command, *extra], cwd=ROOT, text=True,
@@ -67,7 +68,7 @@ class BothStrandsTests(unittest.TestCase):
         _, output = self.run_cli(self.combined, 'metadata', both=True)
         data = json.loads(Path(str(output) + '.json').read_text())
         self.assertTrue(data['both_strands'])
-        self.assertEqual(data['reference_mode'], 'rerun')
+        self.assertEqual(data['reference_mode'], 'exact')
         self.assertEqual([j['inputs']['strand'] for j in data['jobs']], ['plus', 'minus'])
         for job in data['jobs']:
             for key, path in self.combined.items():
@@ -107,18 +108,14 @@ class BothStrandsTests(unittest.TestCase):
             'fixture.minus', 'fixture__0-1200-1200.minus')
         self.assertEqual(output.read_text(), expected)
 
-    def test_combined_best_gff_and_segment_mapping(self):
+    def test_both_strand_segment_mapping(self):
         extra = ['--offset', '1000', '--sequence-length', '3200', '--seqid', 'chr',
                  '--segment-overlap', '0', '--segment-margin', '0']
         _, output = self.run_cli(self.combined, 'segment', both=True, extra=extra)
         rows = read_gff(output)
-        ids = {a['ID'] for _, a in rows if a.get('kbest_rank') == '0'}
-        best = self.work / 'best.gff'
-        best.write_text('##gff-version 3\n' + ''.join('\t'.join(c) + '\n' for c, a in rows
-                         if a.get('ID') in ids or a.get('Parent') in ids))
-        _, checked = self.run_cli(self.combined, 'checked', both=True,
-                                  extra=[*extra, '--gff', str(best)])
-        self.assertEqual(output.read_bytes(), checked.read_bytes())
+        self.assertEqual({c[0] for c, _ in rows}, {'chr'})
+        self.assertEqual({c[6] for c, _ in rows}, {'+', '-'})
+        self.assertTrue(all(1000 < int(c[3]) <= int(c[4]) <= 2200 for c, _ in rows))
 
     def test_minus_scores_independently_control_minus_prediction(self):
         for key in ('gt', 'ag', 'atg', 'stop'):
@@ -158,12 +155,12 @@ class BothStrandsTests(unittest.TestCase):
                 for suffix in ('', '.tsv', '.json'):
                     self.assertEqual(Path(str(output) + suffix).read_text(), 'previous output\n')
 
-    def test_incompatible_trace_and_reverse_options(self):
-        for extra in (['--reverse'], ['--log', str(ROOT / 'tests/data/uniann-fixture.trace')]):
-            result, output = self.run_cli(self.combined, 'incompatible', both=True, extra=extra, check=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('cannot be combined with --all-prob', result.stderr)
-            self.assertFalse(output.exists())
+    def test_both_strands_rejects_reverse(self):
+        result, output = self.run_cli(self.combined, 'incompatible', both=True,
+                                      extra=['--reverse'], check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot be combined with --all-prob', result.stderr)
+        self.assertFalse(output.exists())
 
     def test_iupac_complement_is_an_involution(self):
         sequence = 'ACGTRYSWKMBDHVNacgtryswkmbdhvn'

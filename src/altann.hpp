@@ -212,19 +212,18 @@ struct Options {
     // Keep an intron only if its reads reach this fraction of the median reads of
     // the reference's own CDS introns (the file's median when none is present).
     double flank_junction_min_fraction = 0;
+    // Require the intron's end inside the span to fall on a reference CDS exon.
+    bool flank_junction_on_exon = false;
     int flank_junction_cap = 50000;
     int threads = 0;
     string output_filename;
     string report_filename;
-    string viterbi_log_filename;
     string models_filename;
     string junctions_filename;
     bool raw = false;
-    bool uniann_gff = false;
     // Exact K-best: keep K paths per (coarse state, transition-relevant metadata).
     bool metadata_states = false;
-    // Global best path by exact K=1 metadata-state search instead of UniAnn's decoder.
-    bool exact_baseline = false;
+    bool coarse_baseline = false;
     // Replay each exact path with raw metadata and check its score.
     bool verify_exact = false;
     // Shared by all concurrent loci; tracebacks that do not fit spill to a
@@ -296,7 +295,6 @@ private:
 struct Baseline {
     StatePath states;
     NoncodingPrefix noncoding_prefix;
-    array<double, NUM_STATES> final_scores{};
 };
 Fasta read_fasta(const string &path);
 vector<vector<double>> init_transitions();
@@ -305,10 +303,8 @@ int codon_start_0based(int);
 TransitionResult evaluate_transition(int, int, int, const PathMetadata &, const ModelInputs &);
 Baseline decode_baseline(const ScoreSource &);
 Baseline decode_baseline_exact(const ScoreSource &, const Options &);
-Baseline load_baseline_log(const ScoreSource &, const string &);
 vector<TranscriptAnnotation> build_transcript_annotations(const vector<int> &, const vector<int> &, const string &);
 vector<TranscriptAnnotation> build_transcript_annotations(const StatePath &, const string &);
-void write_uniann_gff(ostream &, const StatePath &, const string &seqid, const string &fasta_path);
 string intron_chain_key(const TranscriptAnnotation &);
 string full_transcript_key(const TranscriptAnnotation &);
 string classify_splice_difference(const TranscriptAnnotation &, const TranscriptAnnotation &);

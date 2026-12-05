@@ -115,28 +115,25 @@ class BowenProcessedScoreTests(unittest.TestCase):
         self.work = Path(self.tmp.name)
         self.metadata = json.loads((self.data / "provenance.json").read_text())
 
-    def decode(self, name, saved=False, reverse=False, **kwargs):
+    def decode(self, name, reverse=False, coarse=False, **kwargs):
         output = self.work / (name + ".gff3")
         command = [sys.executable, "-m", "altann", "decode", "--core", str(CORE),
                    "--input", str(self.data), "--k", "8", "--flank", "50", "--output", str(output)]
-        command += (["--gff", str(self.data / "uniann.gff3"), "--log", str(self.data / "uniann.spliced.trace")]
-                    if saved else ["--rerun-viterbi"])
+        if coarse:
+            command.append("--coarse-baseline")
         if reverse:
             command += ["--reverse"]
         subprocess.run(command, cwd=ROOT, capture_output=True, text=True, **kwargs)
         return output
 
-    def test_saved_native_trace_matches_rerun_on_both_output_strands(self):
+    def test_decodes_valid_cds_on_both_output_strands(self):
         for reverse in (False, True):
             with self.subTest(reverse=reverse):
-                saved = self.decode("saved", saved=True, reverse=reverse, check=True)
-                rerun = self.decode("rerun", reverse=reverse, check=True)
-                for suffix in ("", ".tsv"):
-                    self.assertEqual(Path(str(saved) + suffix).read_bytes(), Path(str(rerun) + suffix).read_bytes())
-                rows = read_report(str(saved) + ".tsv")
+                output = self.decode("decoded", reverse=reverse, check=True)
+                rows = read_report(str(output) + ".tsv")
                 self.assertEqual({row["reference_gene_index"] for row in rows}, {"1", "2", "3"})
                 self.assertTrue(any(row["classification"] == "alternative_acceptor" for row in rows))
-                records = read_gff(saved)
+                records = read_gff(output)
                 self.assertEqual({columns[6] for columns, _ in records}, {"-" if reverse else "+"})
                 sequence = "".join((self.data / "sequence.fna").read_text().splitlines()[1:])
                 complement = str.maketrans("ACGT", "TGCA")
@@ -158,7 +155,7 @@ class BowenProcessedScoreTests(unittest.TestCase):
                                          for i in range(0, len(coding) - 3, 3)))
 
     def test_literal_scores_match_native_path_without_recalibration(self):
-        output = self.decode("scores", check=True)
+        output = self.decode("scores", coarse=True, check=True)
         path = native_path(self.data)
         emissions = [[struct.unpack("f", struct.pack("f", float(value)))[0]
                       for value in line.split()[1:6]]

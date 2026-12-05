@@ -49,13 +49,13 @@ class DecoderTests(unittest.TestCase):
         self.work = Path(self.directory.name)
         self.inputs = write_fixture(self.work / "inputs")
 
-    def run_core(self, name="core", k=8, threads=1, check=True):
+    def run_core(self, name="core", k=8, threads=1, check=True, extra=()):
         output = self.work / f"{name}.gff"
         report = self.work / f"{name}.tsv"
         result = subprocess.run(
             [str(CORE), *ordered_inputs(self.inputs), "--k", str(k),
              "--flank", "50", "--threads", str(threads),
-             "--output", str(output), "--report", str(report)],
+             "--output", str(output), "--report", str(report), *extra],
             capture_output=True, text=True, check=check, cwd=self.work,
         )
         return result, output, report
@@ -114,8 +114,8 @@ class DecoderTests(unittest.TestCase):
             rows[position] = f"{position}\t-8\t2\t-8\t-8\t-8"
         self.inputs["emissions"].write_text("\n".join(rows) + "\n")
 
-        _, serial, serial_report = self.run_core("partial_serial", threads=1)
-        _, parallel, parallel_report = self.run_core("partial_parallel", threads=4)
+        _, serial, serial_report = self.run_core("partial_serial", threads=1, extra=("--coarse-baseline",))
+        _, parallel, parallel_report = self.run_core("partial_parallel", threads=4, extra=("--coarse-baseline",))
         self.assertEqual(serial.read_bytes(), parallel.read_bytes())
         self.assertEqual(serial_report.read_bytes(), parallel_report.read_bytes())
         serial_reference = Path(str(serial) + ".reference.gff")
@@ -220,7 +220,7 @@ class DecoderTests(unittest.TestCase):
             args.extend(["--" + key, str(path)])
         if strand == "minus":
             args.append("--reverse")
-        args.extend(["--rerun-viterbi", "--output", str(output), "--core", str(CORE),
+        args.extend(["--output", str(output), "--core", str(CORE),
                      "--k", "8", "--flank", "50", "--threads", "2"])
         args.extend(extra)
         result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=check)
@@ -295,28 +295,33 @@ class DecoderTests(unittest.TestCase):
                              (emitted, duplicates))
 
     def test_convert_deduplicates_after_the_short_cds_filter(self):
-        def single_exon(tid, start, end):
-            return [f"s\tUniAnn\ttranscript\t{start}\t{end}\t5\t+\t.\tID={tid}",
-                    f"s\tUniAnn\texon\t{start}\t{end}\t.\t+\t.\tParent={tid}",
-                    f"s\tUniAnn\tCDS\t{start}\t{end}\t.\t+\t0\tParent={tid}"]
-        models = [("locus1.reference.g1.t1", 1, 18),    # short: removed, hides nothing
-                  ("locus1.k1.g1.t1", 1, 18),           # short: removed
-                  ("locus1.k2.g1.t1", 301, 800),        # kept
-                  ("locus1.k3.g1.t1", 351, 800),        # overlaps rank 2: duplicate
-                  ("locus1.k4.g1.t1", 1001, 1500)]      # no overlap: kept
+        def transcript(tid, intervals):
+            rows = [f"s\tAltAnn\ttranscript\t{intervals[0][0]}\t{intervals[-1][1]}\t5\t+\t.\tID={tid}"]
+            for start, end in intervals:
+                rows.extend([f"s\tAltAnn\texon\t{start}\t{end}\t.\t+\t.\tParent={tid}",
+                             f"s\tAltAnn\tCDS\t{start}\t{end}\t.\t+\t0\tParent={tid}"])
+            return rows
+
+        models = [("locus1.reference.g1.t1", [(201, 350)]),
+                  ("locus1.k1.g1.t1", [(201, 347)]),
+                  ("locus1.k2.g1.t1", [(301, 453)]),
+                  ("locus1.k3.g1.t1", [(351, 503)]),
+                  ("locus1.k4.g1.t1", [(1001, 1500)]),
+                  ("locus1.k5.g1.t1", [(801, 850), (901, 950), (961, 1010)]),
+                  ("locus1.k6.g1.t1", [(801, 850), (901, 950), (961, 1013)])]
         path = self.work / "paths.gff"
-        Path(str(path) + ".reference.gff").write_text("\n".join(single_exon(*models[0])) + "\n")
-        path.write_text("\n".join(line for model in models[1:] for line in single_exon(*model)) + "\n")
+        Path(str(path) + ".reference.gff").write_text("\n".join(transcript(*models[0])) + "\n")
+        path.write_text("\n".join(line for model in models[1:] for line in transcript(*model)) + "\n")
         path.with_suffix(".tsv").write_text(
             "reference_gene_index\trank\tgene_in_path\treference_fixed_interval_score\n" +
-            "".join(f"1\t{rank}\t1\t5\n" for rank in range(1, 5)))
+            "".join(f"1\t{rank}\t1\t5\n" for rank in range(1, 7)))
         out = self.work / "out.gff3"
         stats = convert(path, "s", "plus", out, self.work / "out.json", chromosome="s", offset=0,
-                        length=2000, total=2000, k=4, short_cds_filter=True)
+                        length=2000, total=2000, k=6)
         self.assertEqual((stats["short_cds_transcripts"], stats["duplicate_transcripts"],
-                          stats["emitted_transcripts"]), (2, 1, 2))
+                          stats["emitted_transcripts"]), (3, 1, 3))
         ranks = re.findall(r"kbest_rank=(\d+)", out.read_text())
-        self.assertEqual(ranks, ["2", "4"])
+        self.assertEqual(ranks, ["2", "4", "6"])
 
     def test_output_does_not_depend_on_traceback_memory_or_threads(self):
         _, output, report = self.run_core("baseline")
@@ -334,30 +339,7 @@ class DecoderTests(unittest.TestCase):
                 self.assertEqual(report.read_bytes(), (self.work / f"{name}.tsv").read_bytes())
         self.assertFalse(list(self.work.glob(".altann-traceback-*")))
 
-    def test_uniann_gff_mode_reports_the_reference_path(self):
-        _, output, _ = self.run_core()
-        result = subprocess.run([str(CORE), *ordered_inputs(self.inputs), "--uniann-gff"],
-                                capture_output=True, text=True, check=True, cwd=self.work)
-        lines = [line.split("\t") for line in result.stdout.splitlines() if line and line[0] != "#"]
-        self.assertTrue(lines)
-        self.assertTrue(all(row[1] == "UniAnn" and row[2] in ("CDS", "intron") for row in lines))
-        reference = read_gff(Path(str(output) + ".reference.gff"))
-        coding = [(int(c[3]), int(c[4])) for c, _ in reference if c[2] == "CDS"]
-        printed = [(int(row[3]), int(row[4])) for row in lines if row[2] == "CDS"]
-        self.assertEqual(len(printed), len(coding))
-        final = result.stderr.strip().split("\t")
-        self.assertEqual(final[1], "dp")
-        self.assertEqual(len(final), 9)
-        # Combining with another output or mode is an error, not silently ignored.
-        for extra in (["--raw"], ["--output", str(self.work / "x.gff")]):
-            rejected = subprocess.run([str(CORE), *ordered_inputs(self.inputs), "--uniann-gff", *extra],
-                                      capture_output=True, text=True, cwd=self.work)
-            self.assertNotEqual(rejected.returncode, 0)
-
     def test_raw_excludes_incompatible_options(self):
-        result = self.run_cli("plus", extra=["--raw", "--short-cds-filter"], check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--short-cds-filter", result.stderr)
         models = self.work / "models.tsv"
         models.write_text("m\t60-180\n")
         result = subprocess.run(
@@ -384,7 +366,7 @@ class DecoderTests(unittest.TestCase):
     def run_score(self, models, strand, extra=(), check=True):
         output = self.work / f"{strand}.scores.tsv"
         args = [sys.executable, "-m", "altann", "score", "--models", str(models),
-                "--rerun-viterbi", "--output", str(output), "--core", str(CORE),
+                "--output", str(output), "--core", str(CORE),
                 "--flank", "50", "--threads", "2"]
         for key, path in self.inputs.items():
             args.extend(["--" + key, str(path)])
@@ -438,53 +420,6 @@ class DecoderTests(unittest.TestCase):
         result = self.run_score(models, "plus", ["--gff", str(models)], check=False)
         self.assertNotEqual(result.returncode, 0)
 
-    def test_best_gff_mismatch_is_rejected(self):
-        best = self.work / "wrong-best.gff3"
-        best.write_text("##gff-version 3\n"
-                        "fixture\tUniAnn\ttranscript\t1\t120\t.\t+\t.\tID=wrong\n"
-                        "fixture\tUniAnn\texon\t1\t120\t.\t+\t.\tParent=wrong\n")
-        result = self.run_cli("plus", ["--best-gff", str(best)], check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(result.stderr.strip())
-
-    def test_empty_supplied_best_gff_is_valid(self):
-        expected = self.run_cli("plus")
-        best = self.work / "filtered-best.gff3"
-        best.write_text("##gff-version 3\n")
-        self.assertEqual(expected, self.run_cli("plus", ["--best-gff", str(best)]))
-
-    def test_cds_only_best_matches_both_coordinate_conventions(self):
-        # Upstream UniAnn groups CDS by Parent without transcript or exon rows.
-        # Reverse jobs can supply either oriented (+) or genomic (-) records.
-        for strand, source_strand in (("plus", "plus"), ("minus", "plus"),
-                                      ("minus", "minus")):
-            with self.subTest(strand=strand, source_strand=source_strand):
-                features = self.run_cli(source_strand)
-                references = {a["ID"] for c, a in features if a.get("kbest_rank") == "0"}
-                rows = [c for c, a in features
-                        if c[2] == "CDS" and a["Parent"] in references]
-                self.assertTrue(rows)
-                best = self.work / "cds-only.gff3"
-                best.write_text("".join("\t".join(c) + "\n" for c in rows))
-                expected = self.run_cli(strand)
-                self.assertEqual(expected, self.run_cli(strand, ["--best-gff", str(best)]))
-
-                rows[0][3] = str(int(rows[0][3]) + 1)
-                best.write_text("".join("\t".join(c) + "\n" for c in rows))
-                result = self.run_cli(strand, ["--best-gff", str(best)], check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("differs from the reconstructed baseline", result.stderr)
-
-    def test_populated_best_without_valid_models_is_rejected(self):
-        for feature, attributes in (("CDS", "ID=missing-parent"),
-                                    ("CDS", "Parent="), ("gene", "ID=gene1")):
-            with self.subTest(feature=feature, attributes=attributes):
-                best = self.work / "malformed-best.gff3"
-                best.write_text(f"fixture\tUniAnn\t{feature}\t1\t120\t.\t+\t0\t{attributes}\n")
-                result = self.run_cli("plus", ["--best-gff", str(best)], check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertTrue(result.stderr.strip())
-
     def test_explicit_segment_offset_and_ownership(self):
         for strand in ("plus", "minus"):
             with self.subTest(strand=strand):
@@ -502,8 +437,7 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(self.run_cli("plus", ["--offset", "1000", "--sequence-length", "3000",
                                                "--segment-overlap", "0", "--segment-margin", "1200"]), [])
 
-    def run_saved_baseline(self, extra=(), name="saved", check=True):
-        """Run the CLI without implicitly supplying or recomputing a baseline."""
+    def run_standalone(self, extra=(), name="decode", check=True):
         output = self.work / f"{name}.gff3"
         command = [sys.executable, "-m", "altann", "decode"]
         for key, path in self.inputs.items():
@@ -515,96 +449,11 @@ class DecoderTests(unittest.TestCase):
                                 text=True, check=check)
         return result, output
 
-    def test_upstream_trace_matches_recomputed_baseline_in_both_directions(self):
-        # These files come from upstream UniAnn, not AltAnn's own decoder.
-        # Reverse changes output coordinates only; the supplied trace and GFF
-        # continue to describe the oriented input sequence.
-        for reverse in (False, True):
-            with self.subTest(reverse=reverse):
-                direction = ["--reverse"] if reverse else []
-                _, saved = self.run_saved_baseline(
-                    ["--log", str(DATA / "uniann-fixture.spliced.trace"),
-                     "--gff", str(DATA / "uniann-fixture.gff3"), *direction])
-                _, recomputed = self.run_saved_baseline(
-                    ["--rerun-viterbi", *direction], name="recomputed")
-                self.assertTrue(read_gff(saved))
-                self.assertEqual(saved.read_bytes(), recomputed.read_bytes())
-                self.assertEqual(Path(str(saved) + ".tsv").read_bytes(),
-                                 Path(str(recomputed) + ".tsv").read_bytes())
-
-    def test_legacy_trace_requires_matching_decoder_version(self):
-        result, output = self.run_saved_baseline(
-            ["--log", str(DATA / "uniann-fixture.trace"),
-             "--gff", str(DATA / "uniann-fixture.gff3")], check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("score mismatch", result.stderr)
-        self.assertFalse(output.exists())
-
-    def test_upstream_trace_ignores_progress_messages(self):
-        trace = self.work / "progress.trace"
-        rows = (DATA / "uniann-fixture.spliced.trace").read_text().splitlines(keepends=True)
-        trace.write_text("Loading sequence\n" + "".join(rows[:101]) +
-                         "Warning: diagnostic message\n" + "".join(rows[101:]) +
-                         "Finished decoding\n")
-        _, saved = self.run_saved_baseline(
-            ["--log", str(trace), "--gff", str(DATA / "uniann-fixture.gff3")])
-        _, recomputed = self.run_saved_baseline(["--rerun-viterbi"], name="recomputed")
-        self.assertEqual(saved.read_bytes(), recomputed.read_bytes())
-
-    def test_corrupt_upstream_trace_is_rejected(self):
-        original = (DATA / "uniann-fixture.spliced.trace").read_text().splitlines()
-        # Position 1's N predecessor is 0. State 1 is in range, but has a
-        # different score, so this checks replay validation rather than bounds.
-        score = original.copy()
-        fields = score[2].split("\t")
-        fields[2] = str(int(fields[2]) + 1)
-        score[2] = "\t".join(fields)
-        predecessor = original.copy()
-        fields = predecessor[3].split("\t")
-        fields[2] = "1"
-        predecessor[3] = "\t".join(fields)
-        short_row = original.copy()
-        short_row[2] = "\t".join(original[2].split("\t")[:-1])
-        cases = {
-            "score": (score, "score mismatch"),
-            "predecessor": (predecessor, "score mismatch"),
-            "missing_position": (original[:100] + original[102:], "expected position"),
-            "missing_bt": (original[:101] + original[102:], "expected"),
-            "truncated_file": (original[:-1], "incomplete dp/bt rows"),
-            "short_row": (short_row, "seven values"),
-        }
-        for name, (rows, message) in cases.items():
-            with self.subTest(corruption=name):
-                trace = self.work / f"{name}.trace"
-                trace.write_text("\n".join(rows) + "\n")
-                result, output = self.run_saved_baseline(
-                    ["--log", str(trace), "--gff", str(DATA / "uniann-fixture.gff3")],
-                    name=name, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-                self.assertFalse(output.exists())
-
-    def test_default_mode_requires_both_gff_and_log(self):
-        for extra in ([], ["--gff", str(DATA / "uniann-fixture.gff3")],
-                      ["--log", str(DATA / "uniann-fixture.spliced.trace")]):
-            with self.subTest(arguments=extra):
-                result, output = self.run_saved_baseline(extra, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Supply --gff and --log", result.stderr)
-                self.assertFalse(output.exists())
-
-    def test_explicit_log_cannot_be_combined_with_rerun(self):
-        result, output = self.run_saved_baseline(
-            ["--rerun-viterbi", "--log", str(DATA / "uniann-fixture.spliced.trace")], check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--log cannot be combined with --rerun-viterbi", result.stderr)
-        self.assertFalse(output.exists())
-
     def test_removed_multi_direction_options_are_rejected(self):
         for extra in (["--manifest", "jobs.tsv"], ["--strand", "minus"]):
             with self.subTest(arguments=extra):
-                result, output = self.run_saved_baseline(
-                    ["--rerun-viterbi", *extra], check=False)
+                result, output = self.run_standalone(
+                    extra, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("unrecognized arguments", result.stderr)
                 self.assertFalse(output.exists())

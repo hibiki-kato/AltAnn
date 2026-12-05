@@ -319,20 +319,14 @@ bool shares_cds_base(const TranscriptAnnotation &reference,
     return false;
 }
 
-// Distinct state paths may describe the same retained annotation. Filter each
-// path to genes sharing CDS bases with its own global-best reference, then
-// collapse duplicates while retaining the original whole-path score order.
-// Raw mode skips both steps: every gene of every path is returned, and rank is
-// the decoder's path index, so a path without genes still consumes a rank.
 vector<LocalKBestCandidate> rank_annotations(
     const vector<LocalPathResult> &paths, const TranscriptAnnotation &ref,
     const string &seqid, double ref_fixed_score, int K, bool raw = false
 ) {
     vector<LocalKBestCandidate> unique_candidates;
     set<string> seen;
+    const string ref_key = full_transcript_key(ref);
 
-    // A local path is one candidate. Unrelated genes do not reach the output or
-    // consume ranks. Multiple overlapping genes still share one path rank.
     int rank_count = 0;
     for (const auto &path : paths) {
         if (raw) ++rank_count;
@@ -353,15 +347,13 @@ vector<LocalKBestCandidate> rank_annotations(
             ++rank_count;
         }
 
-        const string ref_key = full_transcript_key(ref);
         for (size_t j : retained) {
-            TranscriptAnnotation ann = anns[j];
-            const bool overlaps = shares_cds_base(ref, ann);
+            auto &ann = anns[j];
+            const bool overlaps = !raw || shares_cds_base(ref, ann);
             ann.score = path.score;
 
             LocalKBestCandidate cand;
             cand.rank = rank_count;
-            cand.transcript = ann;
             cand.score = path.score;
             cand.score_delta = path.score - ref_fixed_score;
             cand.actual_start_score = j < path.start_scores.size()
@@ -376,7 +368,8 @@ vector<LocalKBestCandidate> rank_annotations(
             cand.splice_jaccard = overlaps ? splice_site_jaccard(ref, ann) : 0.0;
             cand.identical_to_reference =
                 (overlapping == 1 && overlaps && full_transcript_key(ann) == ref_key);
-            unique_candidates.push_back(cand);
+            cand.transcript = std::move(ann);
+            unique_candidates.push_back(std::move(cand));
         }
         if (rank_count >= K) break;
     }
@@ -434,6 +427,12 @@ LocusOutput decode_locus(
             const auto supported = [&](const pair<int, int> &j) {
                 return min_reads <= 0 || junctions.reads(j.first, j.second) >= min_reads;
             };
+            const auto on_exon = [&](int position) {
+                if (!options.flank_junction_on_exon) return true;
+                for (const auto &cds : ref.cds_intervals)
+                    if (cds.start_0based <= position && position < cds.end_0based_exclusive) return true;
+                return false;
+            };
             // Left: the intron ends (acceptor-side exon starts) inside the span and
             // starts before it. by_end is sorted by end.
             // The donor-side exon ends at base it->first - 1, before the span.
@@ -441,7 +440,7 @@ LocusOutput decode_locus(
             for (auto it = lower_bound(junctions.by_end.begin(), junctions.by_end.end(), make_pair(start, INT_MIN),
                      [](const pair<int, int> &j, const pair<int, int> &key) { return j.second < key.first; });
                  it != junctions.by_end.end() && it->second < end; ++it)
-                if (it->first <= start && supported(*it)) farthest = min(farthest, it->first);
+                if (it->first <= start && supported(*it) && on_exon(it->second)) farthest = min(farthest, it->first);
             if (farthest != INT_MAX)
                 left_flank = max(left_flank, min(options.flank_junction_cap,
                                                  start + 1 - farthest + options.flank_junction_pad));
@@ -451,7 +450,7 @@ LocusOutput decode_locus(
             farthest = INT_MIN;
             for (auto it = lower_bound(junctions.by_start.begin(), junctions.by_start.end(), make_pair(start + 1, INT_MIN));
                  it != junctions.by_start.end() && it->first <= end; ++it)
-                if (it->second >= end && supported(*it)) farthest = max(farthest, it->second);
+                if (it->second >= end && supported(*it) && on_exon(it->first - 1)) farthest = max(farthest, it->second);
             if (farthest != INT_MIN)
                 right_flank = max(right_flank, min(options.flank_junction_cap,
                                                    farthest + 1 - end + options.flank_junction_pad));
@@ -504,9 +503,9 @@ LocusOutput decode_locus(
         reference.score = ref_fixed_score;
         const string locus = "locus" + to_string(ref_idx + 1);
         const string gene = locus + ".reference.g1";
-        reference_out << ref.sequence_id << "\tUniAnn\tlocus\t" << L_bound + 1
+        reference_out << ref.sequence_id << "\tAltAnn\tlocus\t" << L_bound + 1
                       << '\t' << R_bound + 1 << "\t.\t+\t.\tID=" << locus << '\n';
-        reference_out << ref.sequence_id << "\tUniAnn\tgene\t" << ref.genomic_start_0based + 1
+        reference_out << ref.sequence_id << "\tAltAnn\tgene\t" << ref.genomic_start_0based + 1
                       << '\t' << ref.genomic_end_0based_exclusive
                       << "\t.\t+\t.\tID=" << gene << ";Parent=" << locus << '\n';
         write_hierarchical_transcript(reference_out, reference, gene, gene + ".t1");
@@ -525,7 +524,7 @@ LocusOutput decode_locus(
     // path becomes its own gene record inside it.
     string locus_id = "locus" + to_string(ref_idx + 1);
     if (!unique_candidates.empty()) {
-        gff_out << ref.sequence_id << "\tUniAnn\tlocus\t"
+        gff_out << ref.sequence_id << "\tAltAnn\tlocus\t"
             << L_bound + 1 << '\t' << R_bound + 1
             << "\t.\t+\t.\tID=" << locus_id << "\n";
     }
@@ -535,7 +534,7 @@ LocusOutput decode_locus(
                       ".g" + to_string(cand.gene_in_path);
         string t_id = g_id + ".t1";
 
-        gff_out << cand.transcript.sequence_id << "\tUniAnn\tgene\t"
+        gff_out << cand.transcript.sequence_id << "\tAltAnn\tgene\t"
             << cand.transcript.genomic_start_0based + 1 << '\t'
             << cand.transcript.genomic_end_0based_exclusive
             << "\t.\t+\t.\tID=" << g_id
