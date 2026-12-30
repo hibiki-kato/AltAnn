@@ -1,0 +1,11 @@
+{
+  "platform": "macos",
+  "architecture": "arm64",
+  "libraries": [
+    "libomp.dylib"
+  ],
+  "licenses": "licenses/",
+  "runtime_requirements": [
+    "Python 3.9+"
+  ]
+}

@@ -5,7 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
-import shutil
+import platform
 import sqlite3
 import subprocess
 import sys
@@ -188,17 +188,27 @@ def thread_count(args):
     return threads
 
 
+def platform_key():
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    os_name = {'darwin': 'macos', 'linux': 'linux'}.get(system, system)
+    cpu = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(machine, machine)
+    return f'{os_name}-{cpu}'
+
+
 def find_core(args):
-    core = args.core or (ROOT / 'build' / 'altann-core')
-    if not Path(core).is_file():
-        installed_core = ROOT.parent.parent / 'bin' / 'altann-core'
-        if args.core is None and ROOT.parent.name == 'share' and installed_core.is_file():
-            core = installed_core
-        else:
-            core = shutil.which('altann-core') if args.core is None else None
-    if not core:
-        raise ValueError('altann-core was not found; build it first or specify --core')
-    return Path(core).resolve()
+    key = platform_key()
+    if args.core is not None:
+        core = args.core
+    elif ROOT.parent.name == 'share' and not (ROOT / 'bin' / 'altann').exists():
+        core = ROOT.parent.parent / 'bin' / 'altann-core'
+    else:
+        core = ROOT / 'prebuilt' / key / 'bin' / 'altann-core'
+        if not core.is_file():
+            core = ROOT / 'build' / 'altann-core'
+    if not core.is_file() or not os.access(core, os.X_OK):
+        raise ValueError(f'No executable decoder for {key} at {core}. Build from source or specify --core PATH.')
+    return core.resolve()
 
 
 def parse_k(value):

@@ -1,0 +1,13 @@
+{
+  "platform": "linux",
+  "architecture": "arm64",
+  "libraries": [
+    "libgomp.so.1",
+    "libstdc++.so.6",
+    "libgcc_s.so.1"
+  ],
+  "licenses": "licenses/",
+  "runtime_requirements": [
+    "Python 3.9+"
+  ]
+}

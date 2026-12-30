@@ -1,0 +1,9 @@
+{
+  "platform": "macos",
+  "architecture": "amd64",
+  "libraries": [],
+  "licenses": "licenses/",
+  "runtime_requirements": [
+    "Python 3.9+"
+  ]
+}

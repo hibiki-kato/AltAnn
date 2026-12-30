@@ -24,6 +24,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: Test automatic selection before building
+        run: python3 tests/check_global.py bin/altann
       - name: Install macOS OpenMP
         if: matrix.platform == 'macos-arm64'
         run: brew install libomp
