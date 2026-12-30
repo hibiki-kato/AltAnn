@@ -4,6 +4,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # release.yml reuses these builds for the release archives and prebuilt/.
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -44,7 +46,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          python3 scripts/package_release.py --prefix "$RUNNER_TEMP/altann" --output "altann-$PLATFORM.tar.gz"
+          python3 .github/scripts/package_release.py --prefix "$RUNNER_TEMP/altann" --output "altann-$PLATFORM.tar.gz"
           mkdir "$RUNNER_TEMP/unpacked"
           tar -xzf "altann-$PLATFORM.tar.gz" -C "$RUNNER_TEMP/unpacked"
           python3 tests/check_global.py "$RUNNER_TEMP/unpacked/altann-$PLATFORM/bin/altann"

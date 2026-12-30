@@ -34,5 +34,5 @@ strand, and writes one sorted GFF3 in chromosome coordinates. K is adaptive:
 and 1,503 alternatives, 1,132 on the plus strand and 1,166 on the minus
 strand. Each transcript carries its path score, the global-best score on the
 same window and their difference (`kbest_score`, `kbest_reference_score`,
-`kbest_delta`); see [Output](../README.md#output). `chr3.gff3.tsv` lists every
+`kbest_delta`); see [Output](../docs/usage.md#output). `chr3.gff3.tsv` lists every
 candidate before export filtering and `chr3.gff3.json` records the settings.
