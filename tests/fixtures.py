@@ -1,4 +1,4 @@
-"""Small, deterministic UniAnn inputs with two independent splice choices."""
+"""Small, deterministic decoder inputs with two independent splice choices."""
 
 from pathlib import Path
 import csv

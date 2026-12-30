@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Export all distinct gene-local k-best transcripts in genomic coordinates.
-
-Delta is the path score minus the UniAnn best reference path score over the
-same local interval, read from the required sibling TSV report. The reference
-and candidate scores use 17 significant digits. References take precedence
-for matching intron chains; rank 0 denotes the actual UniAnn reference.
-This is a path-level score, not an independently scored transcript.
-"""
+"""Export ranked AltAnn paths as GFF3 in genomic coordinates."""
 from collections import Counter
 import csv
 from decimal import Decimal, localcontext
@@ -14,9 +7,10 @@ import json
 from itertools import chain
 from pathlib import Path
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 SEGMENT = re.compile(r"^(.*)__(\d+)-(\d+)-(\d+)$")
+MIN_CDS_BASES_EXCLUSIVE = 50 * 3
 
 
 def attrs(row):
@@ -62,17 +56,8 @@ def reference_scores(input_path):
 
 
 def convert(input_path, segment, strand, output_path, stats_path, *, chromosome,
-            offset, length, total, segmented=False, k=10, short_cds_filter=False,
-            overlap=4_000_000, margin=20_000, best_gff=None, raw=False):
-    """Map sequence-oriented paths to genomic GFF3 and retain distinct models.
-
-    The short-CDS filter runs first, so a removed model never hides a later one.
-    Within a locus the best-ranked model of each intron chain is then retained.
-    Single-exon models have no introns, so one is a duplicate only when it overlaps
-    a retained single-exon model. With raw, every transcript is retained.
-    Coordinates in raw decoder files are one-based inclusive. Reverse-oriented
-    input is reflected within its segment before adding the zero-based offset.
-    """
+            offset, length, total, segmented=False, k=10,
+            overlap=4_000_000, margin=20_000, raw=False):
     stop = offset + length
     references, jaccards = reference_scores(input_path)
     transcripts, children, scores = {}, [], {}
@@ -114,7 +99,7 @@ def convert(input_path, segment, strand, output_path, stats_path, *, chromosome,
                 scores[key] = score
                 transcripts[tid] = dict(row=row, exons=[], cds=[], locus=locus,
                                         rank=rank, gene=gene, score=score,
-                                        origin='uniann_best' if is_reference else 'local_kbest')
+                                        origin='altann_best' if is_reference else 'local_kbest')
             else:
                 children.append((info['Parent'], row))
     for parent, row in children:
@@ -127,48 +112,52 @@ def convert(input_path, segment, strand, output_path, stats_path, *, chromosome,
         raise ValueError('TSV reference loci missing from reference GFF')
     missing = {t['locus'] for t in transcripts.values() if t['rank'] > 0} - references.keys()
     if missing:
-        raise ValueError(f'Missing UniAnn reference scores: {sorted(missing)}')
+        raise ValueError(f'Missing AltAnn reference scores: {sorted(missing)}')
     for t in transcripts.values():
         if t['rank'] == 0:
             if t['locus'] in references and t['score'] != references[t['locus']]:
                 raise ValueError(f"Reference GFF/TSV score mismatch: {t['locus']}")
             references[t['locus']] = t['score']
     counts['input_reference_transcripts'] = sum(t['rank'] == 0 for t in transcripts.values())
-    if best_gff:
-        validate_best(best_gff, transcripts, chromosome, strand, offset, length)
+
+    def transform(row):
+        row = row.copy()
+        start, end = int(row[3]), int(row[4])
+        if strand == 'minus':
+            start, end = length - end + 1, length - start + 1
+        row[0], row[3], row[4] = quote(chromosome, safe='._-:'), str(start + offset), str(end + offset)
+        row[5], row[6] = '.', '-' if strand == 'minus' else '+'
+        return row
+
     seen, single_exon, output, ranks = set(), {}, ['##gff-version 3'], Counter()
     for tid, t in sorted(transcripts.items(), key=lambda item: item[1]['rank']):
         exons = sorted((int(r[3]), int(r[4])) for r in t['exons'])
         if not exons or any(a[1] >= b[0] for a, b in zip(exons, exons[1:])):
             raise ValueError(f'Invalid exon chain: {tid}')
-        if short_cds_filter and len(t['exons']) <= 2 and sum(int(r[4]) - int(r[3]) + 1 for r in t['cds']) <= 200:
+        coding_bases = sum(int(r[4]) - int(r[3]) + 1 for r in t['cds'])
+        if not raw and coding_bases <= MIN_CDS_BASES_EXCLUSIVE:
             counts['short_cds_transcripts'] += 1
             continue
-        introns = tuple((a[1] + 1, b[0] - 1) for a, b in zip(exons, exons[1:]))
-        key = (t['locus'], introns)
-        if introns:
-            duplicate = key in seen
-            seen.add(key)
-        else:
-            kept = single_exon.setdefault(t['locus'], [])
-            duplicate = any(exons[0][0] <= end and start <= exons[0][1] for start, end in kept)
-            if not duplicate:
-                kept.append(exons[0])
-        if duplicate and not raw:
-            counts['duplicate_transcripts'] += 1
-            continue
-        def transform(row):
-            row = row.copy()
-            start, end = int(row[3]), int(row[4])
-            if strand == 'minus':
-                start, end = length - end + 1, length - start + 1
-            row[0], row[3], row[4] = quote(chromosome, safe='._-:'), str(start + offset), str(end + offset)
-            row[5], row[6] = '.', '-' if strand == 'minus' else '+'
-            return row
         row = transform(t['row'])
         if segmented and not owned(int(row[3]), int(row[4]), offset, stop, total, overlap, margin):
             counts['boundary_transcripts'] += 1
             continue
+        # A transcript that cannot be emitted must not suppress a later rank.
+        if not raw:
+            introns = tuple((a[1] + 1, b[0] - 1) for a, b in zip(exons, exons[1:]))
+            if introns:
+                key = (t['locus'], introns)
+                duplicate = key in seen
+                seen.add(key)
+            else:
+                kept = single_exon.setdefault(t['locus'], [])
+                start, end = exons[0]
+                duplicate = any(start <= b and a <= end for a, b in kept)
+                if not duplicate:
+                    kept.append((start, end))
+            if duplicate:
+                counts['duplicate_transcripts'] += 1
+                continue
         reference = references[t['locus']]
         with localcontext() as ctx:
             ctx.prec = max(50, len(t['score'].as_tuple().digits) + len(reference.as_tuple().digits) +
@@ -177,7 +166,7 @@ def convert(input_path, segment, strand, output_path, stats_path, *, chromosome,
         new_id = quote(f'{segment}.{strand}.kbest.{tid}', safe='._-')
         row[8] = ';'.join(f'{k}={v}' for k, v in [
             ('ID', new_id), ('kbest_score', format(t['score'], 'f')),
-            ('kbest_reference', 'uniann_best'), ('kbest_origin', t['origin']),
+            ('kbest_reference', 'altann_best'), ('kbest_origin', t['origin']),
             ('kbest_reference_score', format(reference, 'f')), ('kbest_delta', format(delta, 'f')),
             ('kbest_rank', t['rank']), ('kbest_locus', quote(f"{segment}.{strand}.kbest.{t['locus']}", safe='._-')),
             ('kbest_gene_in_path', quote(t['gene'], safe='._-')),
@@ -202,71 +191,3 @@ def convert(input_path, segment, strand, output_path, stats_path, *, chromosome,
     result = dict(counts, segment=segment, strand=strand, emitted_by_rank=dict(ranks))
     Path(stats_path).write_text(json.dumps(result, indent=2) + '\n')
     return result
-
-
-def validate_best(path, transcripts, chromosome, strand, offset, length):
-    """Require supplied (possibly filtered) GFF models to match the baseline.
-
-    UniAnn output may use local forward coordinates even for a reverse input.
-    Accept that convention or already mapped genomic coordinates, but require
-    every supplied model to use one consistent coordinate convention.
-    """
-    models, children, coding = {}, [], []
-    populated = False
-    with open(path) as handle:
-        for line in handle:
-            if not line.strip() or line.startswith('#'):
-                continue
-            row = line.rstrip().split('\t')
-            if len(row) != 9:
-                raise ValueError(f'Expected nine GFF columns in {path}')
-            populated = True
-            info = attrs(row)
-            if row[2] in ('mRNA', 'transcript'):
-                models[info['ID']] = []
-            elif row[2] == 'exon':
-                for parent in info['Parent'].split(','):
-                    children.append((parent, row))
-            elif row[2] == 'CDS':
-                parents = info.get('Parent', '').split(',')
-                if not all(parents):
-                    raise ValueError(f'CDS has no Parent in {path}')
-                for parent in parents:
-                    coding.append((parent, row))
-    # The original UniAnn binary emits only CDS records, grouped by gene
-    # Parent. Its wrapper adds transcripts and exons. Validate either form
-    # against the corresponding baseline features without inventing exons.
-    cds_only = not models and bool(coding)
-    if cds_only:
-        models = {parent: [] for parent, _ in coding}
-        if children:
-            raise ValueError(f'Exon has no transcript in {path}')
-        children = coding
-    for parent, row in children:
-        if parent not in models:
-            raise ValueError(f'Exon has no transcript in {path}: {parent}')
-        models[parent].append((unquote(row[0]), int(row[3]), int(row[4]), row[6]))
-    if not models:
-        if populated:
-            raise ValueError(f'Best GFF has no transcript or CDS models: {path}')
-        return  # An entirely filtered UniAnn GFF is a valid empty subset.
-    if any(not exons for exons in models.values()):
-        raise ValueError(f'Best GFF validation requires exon features: {path}')
-    local, genomic = set(), set()
-    local_seqids = {t['row'][0] for t in transcripts.values() if t['rank'] == 0}
-    for t in transcripts.values():
-        if t['rank'] != 0:
-            continue
-        features = t['cds'] if cds_only else t['exons']
-        exons = sorted((int(r[3]), int(r[4])) for r in features)
-        local.add(tuple(exons))
-        mapped = [(length-b+1, length-a+1) if strand == 'minus' else (a,b)
-                  for a,b in exons]
-        genomic.add(tuple(sorted((chromosome, a+offset, b+offset,
-                                   '-' if strand == 'minus' else '+') for a,b in mapped)))
-    matches_local = all(tuple(sorted((a,b) for _,a,b,_ in e)) in local
-                        and all(c in local_seqids and s in ('+', '.') for c,_,_,s in e)
-                        for e in models.values())
-    matches_genomic = all(tuple(sorted(e)) in genomic for e in models.values())
-    if not (matches_local or matches_genomic):
-        raise ValueError(f'Supplied best GFF differs from the reconstructed baseline: {path}')

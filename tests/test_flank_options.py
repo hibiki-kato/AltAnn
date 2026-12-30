@@ -1,4 +1,4 @@
-"""--flank-cds-cap and --flank-junctions* set each locus's window from its own reference."""
+"""--flank-junctions* widen each locus's window, and the flank rule from an annotation."""
 import csv
 import os
 from pathlib import Path
@@ -66,16 +66,6 @@ class FlankOptionTests(unittest.TestCase):
         intervals = [sorted(v) for _, v in sorted(cds.items(), key=lambda item: min(item[1]))]
         return [loci[index] for index in sorted(loci)], intervals
 
-    def test_cds_cap_limits_each_outer_side_to_the_reference_coding_length(self):
-        plain, cds = self.windows("--flank", 1000)
-        capped, _ = self.windows("--flank", 1000, "--flank-cds-cap")
-        coding = [sum(end - start + 1 for start, end in gene) for gene in cds]
-        self.assertTrue(all(c < 1000 for c in coding))
-        self.assertEqual(plain[0][2], plain[0][0] - 1000)
-        self.assertEqual(plain[-1][3], plain[-1][1] + 1000)
-        self.assertEqual(capped[0][2], capped[0][0] - coding[0])
-        self.assertEqual(capped[-1][3], capped[-1][1] + coding[-1])
-
     def test_junction_leaving_the_reference_widens_that_side(self):
         start, end, _, _ = self.windows("--flank", 100)[0][-1]
         junction_end = end + 1500  # zero-based exclusive end of [GT, AG + 2)
@@ -105,7 +95,7 @@ class FlankOptionTests(unittest.TestCase):
         mixed = self.work / "mixed_counts.txt"
         mixed.write_text("10\t100\t5\n20\t200\n")
         for name, options, message in (
-                ("cap", ["--flank", -1, "--flank-cds-cap"], "--flank-cds-cap needs a nonnegative --flank"),
+                ("negative", ["--flank", -1], "Flank must be a nonnegative"),
                 ("counts", ["--flank", 100, "--flank-junctions", table, "--flank-junction-min-fraction", 0.5],
                  "needs read counts"),
                 ("mixed", ["--flank", 100, "--flank-junctions", mixed], "every row or none")):
@@ -114,6 +104,30 @@ class FlankOptionTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse(output.exists())
+
+
+class FlankRuleTests(unittest.TestCase):
+    def test_rule_from_annotation_and_oriented_junctions(self):
+        from altann.flank import flank_rule, write_junctions
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            gff = directory / "species.gff3"
+            rows = []
+            # Ten two-exon genes: introns 100..109 bp, terminal CDS exons 50..59 bp.
+            for i in range(10):
+                start = 1000 * i + 1
+                exons = [(start, start + 49 + i), (start + 50 + i + 100 + i, start + 50 + i + 100 + i + 49 + i)]
+                for kind in ("exon", "CDS"):
+                    rows += [f"c\tE\t{kind}\t{a}\t{b}\t.\t+\t.\tParent=t{i}" for a, b in exons]
+            gff.write_text("\n".join(rows) + "\n")
+            self.assertEqual(flank_rule(gff), dict(flank=109 + 59, pad=59, cap=109 + 59))
+            bed = directory / "junctions.bed"
+            bed.write_text("c\t120\t300\tJUNC\t7\t+\nc\t120\t300\tJUNC\t3\t-\nd\t1\t50\tJUNC\t1\t+\n")
+            out = directory / "plus.tsv"
+            write_junctions(bed, out, chromosome="c", offset=100, length=1000, minus=False)
+            self.assertEqual(out.read_text(), "20\t200\t7\n")
+            write_junctions(bed, out, chromosome="c", offset=100, length=1000, minus=True)
+            self.assertEqual(out.read_text(), "800\t980\t3\n")
 
 
 if __name__ == "__main__":

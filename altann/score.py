@@ -71,16 +71,16 @@ def score(args):
     if args.flank < 0:
         raise ValueError('--flank must be nonnegative')
     threads = thread_count(args)
-    job = job_from_args(args, require_best=False)
+    job = job_from_args(args)
     if job['psauron'] or job['scores']:
-        raise ValueError('score requires processed UniAnn scores (out.ps.txt and out.*.txt)')
+        raise ValueError('score requires processed scores (out.ps.txt and out.*.txt)')
     core = find_core(args)
     coords, segment = coordinates(job)
     chromosome, offset, length = coords['chromosome'], coords['offset'], coords['length']
     minus = job['strand'] == 'minus'
     output = args.output.resolve()
     meta_path = Path(str(output) + '.json')
-    inputs = {Path(v).resolve() for k, v in job.items() if k in ('fasta', 'emissions', 'gt', 'ag', 'atg', 'stop', 'log') and v}
+    inputs = {Path(v).resolve() for k, v in job.items() if k in ('fasta', 'emissions', 'gt', 'ag', 'atg', 'stop') and v}
     inputs.add(args.models.resolve())
     if any(t in inputs for t in (output, meta_path)):
         raise ValueError('Output paths must not overwrite input files')
@@ -121,8 +121,6 @@ def score(args):
         command = [core, job['fasta'], *(job[k] for k in ('emissions', 'gt', 'ag', 'atg', 'stop')),
                    '--flank', args.flank, '--threads', threads,
                    '--score-models', table, '--output', raw]
-        if job['log']:
-            command.extend(['--viterbi-log', job['log']])
         run_process(command, temp / 'core.log', temp)
         with raw.open() as handle:
             rows = {row['model_id']: row for row in csv.DictReader(handle, delimiter='\t')}
@@ -147,9 +145,9 @@ def score(args):
                 handle.write('\t'.join(values) + '\n')
         metadata = dict(version=__version__, command=sys.argv, threads=threads, flank=args.flank,
                         reverse=args.reverse, models=str(args.models.resolve()),
-                        reference_mode='traceback' if job['log'] else 'rerun',
+                        reference_mode='exact',
                         inputs={k: str(v) for k, v in job.items()
-                                if k in ('fasta', 'emissions', 'gt', 'ag', 'atg', 'stop', 'log') and v},
+                                if k in ('fasta', 'emissions', 'gt', 'ag', 'atg', 'stop') and v},
                         coordinates=coords, counts=dict(counts), seconds=time.monotonic() - started)
         staged_meta = temp / 'metadata.json'
         staged_meta.write_text(json.dumps(metadata, indent=2) + '\n')
