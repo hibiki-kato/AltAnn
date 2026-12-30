@@ -14,7 +14,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import subprocess
@@ -24,6 +23,9 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from altann.runtime import host_platform
+
 LINUX_RUNTIMES = ("libgomp.so.1", "libstdc++.so.6", "libgcc_s.so.1")
 
 
@@ -224,12 +226,9 @@ def bundle_macos(tree, licenses):
 
 
 def package(prefix, output):
-    system = platform.system().lower()
-    architecture = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64",
-                    "arm64": "arm64"}.get(platform.machine().lower())
-    if system not in {"linux", "darwin"} or not architecture:
+    label, architecture = host_platform()
+    if label not in {"linux", "macos"} or architecture not in {"amd64", "arm64"}:
         raise RuntimeError("Supported package hosts are Linux/macOS on amd64/arm64.")
-    label = "macos" if system == "darwin" else "linux"
     archive_root = f"altann-{label}-{architecture}"
     prefix = prefix.resolve()
     for relative in ("bin/altann-core", "bin/altann", "share/altann/altann/__init__.py"):
@@ -245,7 +244,7 @@ def package(prefix, output):
         shutil.copytree(ROOT / "docs", tree / "docs", dirs_exist_ok=True)
         licenses = tree / "licenses"
         licenses.mkdir(exist_ok=True)
-        runtimes = (bundle_linux if system == "linux" else bundle_macos)(tree, licenses)
+        runtimes = (bundle_linux if label == "linux" else bundle_macos)(tree, licenses)
         run(tree / "bin" / "altann-core", "--help", env=clean_runtime_environment())
         (tree / "BUNDLED_RUNTIMES.json").write_text(json.dumps(
             {"platform": label, "architecture": architecture, "libraries": runtimes,

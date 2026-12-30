@@ -3,16 +3,20 @@
 AltAnn finds the best gene structure across one oriented sequence. Request
 local K-best alternatives by adding `--k N` or `--k adaptive`.
 
-## Run a prebuilt release
+## Run from a checkout
 
-Download the [release](https://github.com/hibiki-kato/AltAnn/releases/latest)
-for your operating system and CPU. Extract the archive and keep its directories
-together. You need Python 3.9+ and no compiler. The Intel Mac build is serial.
+From an existing clone on `main`, run
 
 ```sh
-tar -xzf altann-linux-amd64.tar.gz
-altann-linux-amd64/bin/altann -f sequence.fna -c coding.tsv -s sites.tsv
+git pull --ff-only
+bin/altann -f sequence.fna -c coding.tsv -s sites.tsv
 ```
+
+Python 3.9+ is required. The launcher automatically selects the included
+Linux or macOS decoder for x86-64 or ARM64. It works offline after checkout.
+The Intel Mac build runs serially. You can also extract a
+[release archive](https://github.com/hibiki-kato/AltAnn/releases/latest)
+and run the same command from its top-level directory.
 
 This writes `sequence.fna.altann.gff` (GFF3). Use `-o FILE` to choose a path.
 Each call takes one FASTA record. For a reverse-complemented sequence with
@@ -22,7 +26,10 @@ AltAnn builds on **[UniAnn by Aleksey Zimin](https://github.com/alekseyzimin/Uni
 and inherits its **GPLv3** license; see [AUTHORS.md](AUTHORS.md) and
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
-## Build from source
+## Build from source (optional)
+
+Use `--core build/altann-core` to select your own build. The checkout prefers
+the bundled executable even if you have an older build directory.
 
 Requirements: a C++17 compiler with OpenMP, CMake, and Python 3.9 or later
 (Linux or macOS; on macOS run `brew install cmake libomp` first).

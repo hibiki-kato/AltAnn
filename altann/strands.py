@@ -8,6 +8,10 @@ DNA = set('ACGTRYSWKMBDHVNacgtryswkmbdhvn')
 SCORES = ('emissions', 'gt', 'ag', 'atg', 'stop')
 
 
+def score_paths(directory):
+    return {key: directory / f'out.{"ps" if key == "emissions" else key}.txt' for key in SCORES}
+
+
 def read_sequence(path):
     header, chunks = None, []
     with path.open() as handle:
@@ -83,8 +87,7 @@ def prepare_both(job, directory):
         fasta.write_text(header + '\n' + oriented + '\n')
         prepared = dict(job, fasta=fasta, strand=strand,
                         source_inputs={key: job[key] for key in ('fasta', *SCORES)})
-        for key in SCORES:
-            prepared[key] = work / f'{key}.txt'
+        prepared.update(score_paths(work))
         jobs.append(prepared)
     for key in SCORES:
         split_scores(job[key], {'+': jobs[0][key], '-': jobs[1][key]}, length, emissions=key == 'emissions')

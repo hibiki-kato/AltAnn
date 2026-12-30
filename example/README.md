@@ -4,8 +4,8 @@ Decode both strands of chromosome III of *Schizosaccharomyces pombe*
 (`NC_003421.2`, 2.45 Mb) from bundled PSAURON frame probabilities and site
 probabilities. `provenance.json` records how the probabilities were made.
 
-Build AltAnn first (see the [README](../README.md#build)) and run the commands
-from the repository root.
+Run from the repository root with Python 3.9+. The compressed example inputs
+occupy about 8 MiB. Extracting them adds about 60 MiB under `example/work/`.
 
 ## 1. Unpack the inputs
 
