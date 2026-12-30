@@ -22,25 +22,17 @@
 - Remove UniAnn and cnn-mamba contract fixtures and the
   validation reports; the example keeps only its compressed raw inputs.
 
-- Apply `--short-cds-filter` before deduplicating, so a removed model no longer
+- Apply the short-CDS filter before deduplicating, so a removed model no longer
   hides a later model with the same intron chain. Treat a single-exon model as a
   duplicate only when it overlaps a retained single-exon model of the locus, not
   whenever the locus already has one.
-
-- Add `altann-core --uniann-gff`, which decodes the global best path and prints it
-  as the UniAnn binary does, without UniAnn's memory use or DP/BT log.
-
-- Trace all K paths back in one pass, store them run-length encoded, and spill
-  tracebacks that do not fit the shared `--traceback-memory` budget to a temporary
-  file, so long windows at high K fit in memory at any thread count. Output is
-  unchanged.
 
 - Read emission scores on demand from a position index instead of holding them
   in memory, keep motif scores sparse, and store the global path and N-prefix
   metadata in compact form. Peak memory on Dmel chrX falls from 2.17 GB to
   0.37 GB; output is unchanged. Emission inputs must now be seekable files.
 
-- Add `altann decode --raw` to export every gene of every decoded path, without
+- Add `altann --raw` to export every gene of every decoded path, without
   the CDS-overlap filter or annotation and intron-chain deduplication. Default
   output is unchanged.
 
