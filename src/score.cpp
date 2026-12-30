@@ -1,5 +1,7 @@
 #include "altann.hpp"
+#ifdef _OPENMP
 #include <omp.h>
+#endif
 
 // Score externally supplied coding models under the same seven-state model.
 // Each model replaces the global-best path over its own span, extended to
@@ -224,10 +226,12 @@ void run_model_scoring(const string &seqid, const vector<TranscriptAnnotation> &
                        const Options &options) {
     const auto models = read_models(options.models_filename);
     vector<string> rows(models.size()), errors(models.size());
+    const int count = static_cast<int>(models.size());
+    #ifdef _OPENMP
     const int requested = options.threads > 0 ? options.threads : omp_get_num_procs();
     const int threads = max(1, min(requested, static_cast<int>(max<size_t>(1, models.size()))));
-    const int count = static_cast<int>(models.size());
     #pragma omp parallel for schedule(dynamic) num_threads(threads)
+    #endif
     for (int i = 0; i < count; ++i) {
         try { rows[i] = score_model(models[i], seqid, references, global, source, options); }
         catch (const exception &error) { errors[i] = error.what(); }

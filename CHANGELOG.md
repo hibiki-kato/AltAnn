@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Replace both decoders by one exact segment search (`src/search.cpp`): Viterbi
   in which open segments are kept apart only while their age still matters,
@@ -10,35 +10,29 @@
   `--metadata-states`, `--coarse-baseline`, `--verify-exact`,
   `--traceback-memory` and `--spill-dir` are removed.
 
-- Make adaptive K the default (`--adaptive-k 5,20,0.1,40`); `--k N` fixes K.
-  The adaptive-K policy JSON is removed.
+- Run global decoding directly with `altann -f FASTA -c CODING -s SITES`.
+  Input conversion is automatic. The prepare and decode subcommands are removed.
+  Add `--k N` or `--k adaptive` to search for local alternatives.
+- Filter CDS of 150 bases or fewer only for one- and two-exon models.
 
 - Add `--flank-annotation` and `--junctions` to set flanks from a species
   annotation and RNA junctions (the 2026-11-27 rule). Remove `--flank-cds-cap`,
   `--flank-junction-on-exon`, `--force-junctions` and `--flank -1`.
 
-- Remove UniAnn and cnn-mamba contract fixtures, release packaging and the
+- Remove UniAnn and cnn-mamba contract fixtures and the
   validation reports; the example keeps only its compressed raw inputs.
 
-- Apply `--short-cds-filter` before deduplicating, so a removed model no longer
+- Apply the short-CDS filter before deduplicating, so a removed model no longer
   hides a later model with the same intron chain. Treat a single-exon model as a
   duplicate only when it overlaps a retained single-exon model of the locus, not
   whenever the locus already has one.
-
-- Add `altann-core --uniann-gff`, which decodes the global best path and prints it
-  as the UniAnn binary does, without UniAnn's memory use or DP/BT log.
-
-- Trace all K paths back in one pass, store them run-length encoded, and spill
-  tracebacks that do not fit the shared `--traceback-memory` budget to a temporary
-  file, so long windows at high K fit in memory at any thread count. Output is
-  unchanged.
 
 - Read emission scores on demand from a position index instead of holding them
   in memory, keep motif scores sparse, and store the global path and N-prefix
   metadata in compact form. Peak memory on Dmel chrX falls from 2.17 GB to
   0.37 GB; output is unchanged. Emission inputs must now be seekable files.
 
-- Add `altann decode --raw` to export every gene of every decoded path, without
+- Add `altann --raw` to export every gene of every decoded path, without
   the CDS-overlap filter or annotation and intron-chain deduplication. Default
   output is unchanged.
 

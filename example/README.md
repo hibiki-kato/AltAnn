@@ -19,7 +19,7 @@ and `sites.tsv` (both strands) into `example/work/NC_003421.2/`.
 ## 2. Decode both strands
 
 ```sh
-bin/altann decode --input example/work/NC_003421.2 -a --threads 4 \
+bin/altann --k adaptive --input example/work/NC_003421.2 -a --threads 4 \
   --output example/results/chr3.gff3
 ```
 

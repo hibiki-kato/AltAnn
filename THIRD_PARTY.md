@@ -18,7 +18,7 @@ probability preprocessing in `altann/preprocess.py` is adapted from UniAnn's
 `scripts/preprocess_psauron_scores.pl` and `scripts/uniann.sh` at commit
 `91477a69e1a949fed082c4662b348d9a7a91ca2b`, preserving the emission
 transformation, stop-codon handling, rounding and site probability scaling.
-`altann prepare` reproduces UniAnn's coding-frame converter at `f126cc8`, the
+The CNN input converter reproduces UniAnn's coding-frame converter at `f126cc8`, the
 last version without a temperature; `tests/data/cnn-input/` holds that
 converter's outputs. No Perl runtime or UniAnn executable is needed.
 

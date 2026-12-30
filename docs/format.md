@@ -35,7 +35,7 @@ nonfinite scores are rejected.
 them one by one. A directory with `out.ps.txt` is always read as processed
 scores, even if probability files are also present.
 
-## CNN-Mamba probabilities (`altann prepare`)
+## CNN-Mamba probabilities (`-c`)
 
 `--coding-frame` is a per-base table with an optional header:
 

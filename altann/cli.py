@@ -32,20 +32,17 @@ FILE_HELP = {
 
 
 def parser():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--version', action='version', version=f'AltAnn {__version__}')
-    sub = p.add_subparsers(dest='command', required=True)
-    d = sub.add_parser('decode', help='Decode one sequence using PSAURON/site probabilities or processed scores.',
-                       description='Decode from scores. Standard GFF3 output omits CDS of 50 codons or fewer.')
+    d = argparse.ArgumentParser(description="Decode the global best path. Add --k N or --k adaptive for local alternatives.",
+                                epilog="Use altann score --help to score existing annotations.")
+    d.add_argument('--version', action='version', version=f'AltAnn {__version__}')
     add_input_arguments(d)
+    d.add_argument('-c', '--coding', '--coding-frame', type=Path, help='Oriented CNN-Mamba probability table.')
     d.add_argument('-m', '--mult', type=float, default=2.71828182845905,
                    help='Site probability multiplier before logarithmic scaling, between 1 and 100 (default: exp(1)).')
     d.add_argument('-a', '--all-prob', dest='both_strands', action='store_true',
                    help='Decode both strands from the original FASTA and strand-tagged scores or six-frame probabilities.')
-    d.add_argument('--k', type=int, help='Fixed number of local paths per reference gene (default: adaptive K).')
-    d.add_argument('--adaptive-k', metavar='B,S,R,CAP', default=ADAPTIVE_K,
-                   help='Local K = min(CAP, ceil(B + S (exp(R (n - 1)) - 1))) for a reference with n CDS exons '
-                        f'(default: {ADAPTIVE_K}).')
+    d.add_argument('-k', '--k', metavar='N|adaptive', type=parse_k,
+                   help='Also search local paths per gene. Use 1..32767 or adaptive (5 to 40).')
     d.add_argument('--flank-annotation', type=Path,
                    help='Annotation of this species (for example EviAnn GFF3) that sets the flank: intron p90 + '
                         'terminal CDS exon p90; replaces --flank.')
@@ -56,36 +53,19 @@ def parser():
                    help='Inspect complete genes by path rank, bypassing CDS overlap, length and duplicate filters.')
     d.add_argument('--segment-overlap', type=int, default=4_000_000)
     d.add_argument('--segment-margin', type=int, default=20_000)
-    s = sub.add_parser('score', help='Score supplied CDS models (for example EviAnn isoforms) against the global-best path.')
-    add_input_arguments(s, keys=tuple(k for k in FILE_KEYS if k not in ('psauron', 'scores')))
+    return d
+
+
+def score_parser():
+    s = argparse.ArgumentParser(prog='altann score', description='Score supplied CDS models against the global path.')
+    add_input_arguments(s, require_output=True, keys=tuple(k for k in FILE_KEYS if k not in ('psauron', 'scores')))
     s.add_argument('--models', required=True, type=Path,
                    help='GFF3/GTF-like annotation whose transcript CDS chains are scored; only models on this sequence and orientation are used.')
     s.set_defaults(both_strands=False, mult=2.71828182845905, psauron=None, scores=None)
-    r = sub.add_parser('prepare', help='Write decoder inputs (out.ps.txt and site scores) for one oriented sequence '
-                                       'from calibrated CNN-Mamba probabilities, without a further temperature.')
-    r.add_argument('-f', '--fasta', required=True, type=Path, help='FASTA containing exactly one oriented sequence.')
-    r.add_argument('-c', '--coding-frame', required=True, type=Path,
-                   help='CNN-Mamba frame table: chrom position_1based strand frame0..2 noncoding '
-                        '[predicted_state], + labels, one row per base (header optional).')
-    r.add_argument('-s', '--scores', type=Path,
-                   help='Site probability table: chrom pos strand type motif prob [rescaled_prob]. '
-                        'Without it only out.ps.txt is written.')
-    r.add_argument('-m', '--mult', type=float, default=2.71828182845905,
-                   help='Site probability multiplier before logarithmic scaling, between 1 and 100 (default: exp(1)).')
-    r.add_argument('--output', required=True, type=Path, help='New or empty directory for sequence.fna and out.*.txt.')
-    return p
+    return s
 
 
-def prepare(args):
-    from .preprocess import prepare_cnn
-    started = time.monotonic()
-    metadata = prepare_cnn(args.fasta, args.coding_frame, args.output, args.scores, args.mult)
-    metadata.update(version=__version__, command=sys.argv, seconds=time.monotonic() - started)
-    (args.output / 'prepare.json').write_text(json.dumps(metadata, indent=2) + '\n')
-    print(f'Wrote {args.output}', file=sys.stderr)
-
-
-def add_input_arguments(d, keys=FILE_KEYS):
+def add_input_arguments(d, keys=FILE_KEYS, *, require_output=False):
     d.add_argument('--input', type=Path, help='Directory containing exactly one sequence and its scores; prefer processed out.ps.txt when present.')
     for key in keys:
         names = ('--' + key.replace('_', '-'),)
@@ -99,7 +79,7 @@ def add_input_arguments(d, keys=FILE_KEYS):
     d.add_argument('--flank', type=int, default=1000)
     d.add_argument('--threads', default='auto', help='Native worker count or auto (available CPUs).')
     d.add_argument('--core', type=Path, help='Path to altann-core.')
-    d.add_argument('--output', required=True, type=Path)
+    d.add_argument('-o', '--output', required=require_output, type=Path, help='Output file' if require_output else 'Default: FASTA.altann.gff')
 
 
 def unique(directory, patterns, label, required=False):
@@ -124,13 +104,18 @@ def job_from_args(args):
     if not job['fasta']:
         job['fasta'] = unique(directory, ('*.fa', '*.fasta', '*.fna'), 'FASTA', True)
     processed = ('emissions', 'gt', 'ag', 'atg', 'stop')
-    if job['psauron'] or job['scores']:
+    if getattr(args, 'coding', None):
+        if args.input or args.both_strands or job['psauron'] or any(job[key] for key in processed):
+            raise ValueError('Use -c with one oriented FASTA and site table only')
+        if not job['scores']:
+            raise ValueError('-c requires -s')
+        job['coding'] = args.coding.resolve()
+        if not job['coding'].is_file():
+            raise ValueError(f'Missing coding file: {args.coding}')
+    elif job['psauron'] or job['scores'] or (
+            not any(job[key] for key in processed) and not (directory / 'out.ps.txt').is_file()):
         if any(job[key] for key in processed):
             raise ValueError('PSAURON/site probabilities cannot be combined with processed score arguments')
-        raw = True
-    else:
-        raw = not any(job[key] for key in processed) and not (directory / 'out.ps.txt').is_file()
-    if raw:
         if not math.isfinite(args.mult) or not 1 <= args.mult <= 100:
             raise ValueError('--mult must be a finite number between 1 and 100')
         if not job['psauron']:
@@ -216,22 +201,76 @@ def find_core(args):
     return Path(core).resolve()
 
 
-def adaptive_cap(spec):
-    fields = spec.split(',')
-    try:
-        values = [float(x) for x in fields]
-    except ValueError:
-        values = []
-    if len(values) != 4 or not all(math.isfinite(v) and v >= 0 for v in values) or values[0] < 1 \
-            or values[3] != int(values[3]) or not 1 <= values[3] <= 32767:
-        raise ValueError('--adaptive-k needs B,S,R,CAP with B >= 1 and an integer CAP from 1 to 32767')
-    return int(values[3])
+def parse_k(value):
+    if value == 'adaptive':
+        return value
+    if value.isascii() and value.isdecimal() and 1 <= int(value) <= 32767:
+        return int(value)
+    raise argparse.ArgumentTypeError('expected an integer from 1 to 32767 or adaptive')
+
+
+def search_options(k):
+    """Return the native flags and the largest legal local rank."""
+    if k is None:
+        return ['--global-only'], 0
+    if k == 'adaptive':
+        return ['--adaptive-k', ADAPTIVE_K], int(ADAPTIVE_K.split(',')[-1])
+    return ['--k', k], k
+
+
+def cnn_job(job, directory):
+    from .preprocess import prepare_cnn
+    metadata = prepare_cnn(job['fasta'], job['coding'], directory, job['scores'], job['mult'])
+    return dict(job, scores=None, coding=None, source_inputs=metadata,
+                emissions=directory / 'out.ps.txt', gt=directory / 'out.gt.txt',
+                ag=directory / 'out.ag.txt', atg=directory / 'out.atg.txt', stop=directory / 'out.stop.txt')
+
+
+def decode_orientation(job, core, work, threads, search, *, k=0, raw=False, overlap=4_000_000, margin=20_000):
+    """Run the constrained global path and any requested local searches."""
+    coords, segment = coordinates(job)
+    work.mkdir()
+    paths = work / 'paths.gff'
+    report = paths.with_suffix('.tsv')
+    command = [core, job['fasta'], *(job[key] for key in ('emissions', 'gt', 'ag', 'atg', 'stop')),
+               '--threads', threads, '--output', paths, '--report', report, *search]
+    if raw:
+        command.append('--raw')
+    log = work / 'decoder.log'
+    run_process(command, log, work)
+    with log.open() as handle:
+        for line in handle:
+            if line.startswith('search_stats'):
+                print(f'{segment}\t{job["strand"]}\t{line.rstrip()}', file=sys.stderr)
+    converted = work / 'converted.gff3'
+    stats = convert(paths, segment, job['strand'], converted, work / 'stats.json', **coords,
+                    k=k, overlap=overlap, margin=margin, raw=raw)
+    return converted, report, stats, coords, segment
+
+
+def add_models(database, converted):
+    # SQLite bounds memory while sorting complete transcript blocks.
+    # Child feature order is retained, including for reverse coordinates.
+    block, key = [], None
+    with converted.open() as handle:
+        for line in handle:
+            if line.startswith('#'):
+                continue
+            fields = line.rstrip('\n').split('\t')
+            if fields[2] in ('transcript', 'mRNA'):
+                if block:
+                    database.execute('INSERT INTO models VALUES (?,?,?,?,?,?)', (*key, ''.join(block)))
+                key = (fields[0], int(fields[3]), int(fields[4]), fields[6], fields[8].split(';')[0])
+                block = []
+            block.append(line)
+        if block:
+            database.execute('INSERT INTO models VALUES (?,?,?,?,?,?)', (*key, ''.join(block)))
+    database.commit()
 
 
 def decode(args):
-    if args.k is not None and not 1 <= args.k <= 32767:
-        raise ValueError('--k must be between 1 and 32767')
-    max_k = args.k if args.k is not None else adaptive_cap(args.adaptive_k)
+    flags, max_k = search_options(args.k)
+    local = max_k > 0
     if args.junctions and not args.flank_annotation:
         raise ValueError('--junctions needs --flank-annotation')
     flank = flank_rule(args.flank_annotation) if args.flank_annotation else dict(flank=args.flank)
@@ -241,21 +280,26 @@ def decode(args):
     threads = thread_count(args)
     job = job_from_args(args)
     core = find_core(args)
-    output = args.output.resolve()
-    targets = [output, Path(str(output)+'.tsv'), Path(str(output)+'.json')]
-    inputs = {Path(v).resolve() for k, v in job.items() if k in FILE_KEYS and v}
+    output = (args.output or Path(str(job['fasta']) + '.altann.gff')).resolve()
+    targets = [output]
+    if local:
+        targets.extend([Path(str(output)+'.tsv'), Path(str(output)+'.json')])
+    inputs = {Path(v).resolve() for k, v in job.items() if k in (*FILE_KEYS, 'coding') and v}
     inputs.update(p.resolve() for p in (args.flank_annotation, args.junctions) if p)
     if any(t in inputs or (t.exists() and any(t.samefile(p) for p in inputs)) for t in targets):
         raise ValueError('Output paths must not overwrite input files')
     output.parent.mkdir(parents=True, exist_ok=True)
-    metadata = dict(version=__version__, command=sys.argv, threads=threads,
-                    reverse=args.reverse, both_strands=args.both_strands, raw=args.raw,
-                    k=args.k if args.k is not None else f'adaptive {args.adaptive_k}', flank=flank,
-                    flank_annotation=str(args.flank_annotation.resolve()) if args.flank_annotation else None,
-                    junctions=str(args.junctions.resolve()) if args.junctions else None, jobs=[])
+    if local:
+        metadata = dict(version=__version__, command=sys.argv, threads=threads,
+                        reverse=args.reverse, both_strands=args.both_strands, raw=args.raw,
+                        k=args.k, flank=flank,
+                        flank_annotation=str(args.flank_annotation.resolve()) if args.flank_annotation else None,
+                        junctions=str(args.junctions.resolve()) if args.junctions else None, jobs=[])
     with tempfile.TemporaryDirectory(prefix='.altann-', dir=output.parent) as temp:
         temp = Path(temp)
-        if job['psauron']:
+        if job.get('coding'):
+            jobs = [cnn_job(job, temp / 'inputs')]
+        elif job['psauron']:
             from .preprocess import prepare_raw
             coordinates(job)
             jobs = prepare_raw(job, temp / 'inputs', both=args.both_strands)
@@ -268,7 +312,7 @@ def decode(args):
         database = sqlite3.connect(temp / 'merge.sqlite')
         database.execute('CREATE TABLE models (seqid TEXT, start INTEGER, finish INTEGER, strand TEXT, id TEXT, body TEXT)')
         report_path = temp / 'combined.tsv'
-        if not jobs:
+        if local and not jobs:
             report_path.write_text('segment\tstrand\treference_gene_index\trank\tgenes_in_path\tgene_in_path\t'
                                    'reference_start_1based\treference_end_1based\tcandidate_start_1based\t'
                                    'candidate_end_1based\tfixed_interval_score\treference_fixed_interval_score\t'
@@ -277,54 +321,26 @@ def decode(args):
                                    'window_end_1based\tinitial_inter_len\tsplice_site_jaccard\tsearch_k\n')
         for index, job in enumerate(jobs):
             begin = time.monotonic()
-            coords, segment = coordinates(job)
             work = temp / f'decode-{index}'
-            work.mkdir()
-            scores = {key: job[key] for key in ('emissions', 'gt', 'ag', 'atg', 'stop')}
-            raw = work/'paths.gff'
-            report = raw.with_suffix('.tsv')
-            command = [core, job['fasta'], *(scores[key] for key in ('emissions','gt','ag','atg','stop')),
-                       '--flank', flank['flank'], '--threads', threads, '--output', raw, '--report', report]
-            command += ['--k', args.k] if args.k is not None else ['--adaptive-k', args.adaptive_k]
+            search = [*flags, '--flank', flank['flank']]
             if args.junctions:
-                junctions = work/'junctions.tsv'
+                junctions = temp / f'junctions-{index}.tsv'
+                coords, _ = coordinates(job)
                 write_junctions(args.junctions, junctions, **coords, minus=job['strand'] == 'minus')
-                command += ['--flank-junctions', junctions, '--flank-junction-pad', flank['pad'],
-                            '--flank-junction-cap', flank['cap'], '--flank-junction-min-fraction', 0.1]
-            if args.raw:
-                command.append('--raw')
-            run_process(command, work/'decoder.log', work)
-            # Surface the decoder's search summary (time, retained paths).
-            with (work/'decoder.log').open() as handle:
-                for line in handle:
-                    if line.startswith('search_stats'):
-                        print(f'{segment}\t{job["strand"]}\t{line.rstrip()}', file=sys.stderr)
-            converted = work/'converted.gff3'
-            stats = convert(raw, segment, job['strand'], converted, work/'stats.json', **coords,
-                            k=max_k, overlap=args.segment_overlap, margin=args.segment_margin, raw=args.raw)
+                search += ['--flank-junctions', junctions, '--flank-junction-pad', flank['pad'],
+                           '--flank-junction-cap', flank['cap'], '--flank-junction-min-fraction', 0.1]
+            converted, report, stats, coords, segment = decode_orientation(
+                job, core, work, threads, search, k=max_k, raw=args.raw,
+                overlap=args.segment_overlap, margin=args.segment_margin)
+            add_models(database, converted)
+            if not local:
+                continue
             with report.open() as handle, report_path.open('w' if index == 0 else 'a') as report_out:
                 header = handle.readline()
                 if index == 0:
                     report_out.write('segment\tstrand\t' + header)
                 for line in handle:
                     report_out.write(f'{segment}\t{job["strand"]}\t{line}')
-            # SQLite bounds memory while sorting complete transcript blocks.
-            # Child feature order is retained, including for reverse coordinates.
-            block, key = [], None
-            with converted.open() as handle:
-                for line in handle:
-                    if line.startswith('#'):
-                        continue
-                    fields = line.rstrip('\n').split('\t')
-                    if fields[2] in ('transcript', 'mRNA'):
-                        if block:
-                            database.execute('INSERT INTO models VALUES (?,?,?,?,?,?)', (*key, ''.join(block)))
-                        key = (fields[0], int(fields[3]), int(fields[4]), fields[6], fields[8].split(';')[0])
-                        block = []
-                    block.append(line)
-                if block:
-                    database.execute('INSERT INTO models VALUES (?,?,?,?,?,?)', (*key, ''.join(block)))
-            database.commit()
             source = {k:v for k,v in job.items() if k != 'source_inputs'}
             if job.get('source_inputs'):
                 source = {k:v for k,v in source.items() if k not in FILE_KEYS}
@@ -338,26 +354,25 @@ def decode(args):
             for (body,) in database.execute('SELECT body FROM models ORDER BY seqid,start,finish,strand,id'):
                 handle.write(body)
         database.close()
-        metadata['seconds'] = time.monotonic()-started
-        meta_path = temp/'metadata.json'
-        meta_path.write_text(json.dumps(metadata, indent=2)+'\n')
-        # Each file is replaced atomically, with the main GFF published last.
-        os.replace(report_path, targets[1])
-        os.replace(meta_path, targets[2])
+        if local:
+            metadata['seconds'] = time.monotonic()-started
+            meta_path = temp/'metadata.json'
+            meta_path.write_text(json.dumps(metadata, indent=2)+'\n')
+            # Each file is replaced atomically, with the main GFF published last.
+            os.replace(report_path, targets[1])
+            os.replace(meta_path, targets[2])
         os.replace(staged, targets[0])
     print(f'Wrote {output}', file=sys.stderr)
 
 
 def main():
-    args = parser().parse_args()
+    argv = sys.argv[1:]
     try:
-        if args.command == 'score':
+        if argv[:1] == ['score']:
             from .score import score
-            score(args)
-        elif args.command == 'prepare':
-            prepare(args)
+            score(score_parser().parse_args(argv[1:]))
         else:
-            decode(args)
+            decode(parser().parse_args(argv))
     except (ValueError, OSError, KeyError, ArithmeticError, csv.Error) as error:
         print(f'altann: error: {error}', file=sys.stderr)
         return 2

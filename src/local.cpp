@@ -1,6 +1,8 @@
 // Adapted from UniAnn by Aleksey Zimin and contributors. See THIRD_PARTY.md.
 #include "altann.hpp"
+#ifdef _OPENMP
 #include <omp.h>
+#endif
 #include <climits>
 #include <chrono>
 #include <numeric>
@@ -222,6 +224,12 @@ LocusOutput decode_locus(
         write_hierarchical_transcript(reference_out, reference, gene, gene + ".t1");
     }
 
+    if (options.global_only) {
+        LocusOutput reference_only;
+        reference_only.reference = reference_out.str();
+        return reference_only;
+    }
+
     const auto search_begin = chrono::steady_clock::now();
     const auto paths = search_paths(L_bound, R_bound, run_start, inputs, k);
     const double search_seconds = chrono::duration<double>(chrono::steady_clock::now() - search_begin).count();
@@ -302,16 +310,18 @@ void run_local_k_best(
     // Each locus writes to independent buffers. Flush by reference index after
     // the parallel region, so scheduling never changes IDs or record order.
     vector<LocusOutput> outputs(references.size());
-    const int requested_threads = options.threads > 0 ? options.threads : omp_get_num_procs();
-    const int thread_count = max(1, min(requested_threads, static_cast<int>(references.size())));
     // There cannot be more loci than sequence bases (an int-sized input).
     // A signed canonical loop is also accepted by older OpenMP front ends.
     const int locus_count = static_cast<int>(references.size());
     vector<int> locus_k;
     locus_k.reserve(references.size());
     for (const auto &reference : references)
-        locus_k.push_back(options.k > 0 ? options.k : options.adaptive.budget(reference.cds_intervals.size()));
+        locus_k.push_back(options.global_only ? 0 : options.k > 0 ? options.k : options.adaptive.budget(reference.cds_intervals.size()));
+    #ifdef _OPENMP
+    const int requested_threads = options.threads > 0 ? options.threads : omp_get_num_procs();
+    const int thread_count = max(1, min(requested_threads, static_cast<int>(references.size())));
     #pragma omp parallel for schedule(dynamic) num_threads(thread_count)
+    #endif
     for (int ref_idx = 0; ref_idx < locus_count; ++ref_idx) {
         try {
             outputs[ref_idx] = decode_locus(ref_idx, seqid, references,
