@@ -24,8 +24,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - name: Use the runner's GCC with OpenMP on Intel Macs
+        if: matrix.platform == 'macos-amd64'
+        run: |
+          compiler=$(ls /usr/local/bin/g++-[0-9]* | sort -V | tail -1)
+          test -x "$compiler"
+          echo "CXX=$compiler" >> "$GITHUB_ENV"
       - name: Install macOS OpenMP
-        if: runner.os == 'macOS'
+        if: matrix.platform == 'macos-arm64'
         run: brew install libomp
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
