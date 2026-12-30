@@ -135,7 +135,7 @@ def convert(input_path, segment, strand, output_path, stats_path, *, chromosome,
         if not exons or any(a[1] >= b[0] for a, b in zip(exons, exons[1:])):
             raise ValueError(f'Invalid exon chain: {tid}')
         coding_bases = sum(int(r[4]) - int(r[3]) + 1 for r in t['cds'])
-        if not raw and coding_bases <= MIN_CDS_BASES_EXCLUSIVE:
+        if not raw and len(exons) <= 2 and coding_bases <= MIN_CDS_BASES_EXCLUSIVE:
             counts['short_cds_transcripts'] += 1
             continue
         row = transform(t['row'])
