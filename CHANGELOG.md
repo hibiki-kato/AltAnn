@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Replace both decoders by one exact segment search (`src/search.cpp`): Viterbi
   in which open segments are kept apart only while their age still matters,
@@ -10,14 +10,16 @@
   `--metadata-states`, `--coarse-baseline`, `--verify-exact`,
   `--traceback-memory` and `--spill-dir` are removed.
 
-- Make adaptive K the default (`--adaptive-k 5,20,0.1,40`); `--k N` fixes K.
-  The adaptive-K policy JSON is removed.
+- Run global decoding directly with `altann -f FASTA -c CODING -s SITES`.
+  Input conversion is automatic. The prepare and decode subcommands are removed.
+  Add `--k N` or `--k adaptive` to search for local alternatives.
+- Filter CDS of 150 bases or fewer only for one- and two-exon models.
 
 - Add `--flank-annotation` and `--junctions` to set flanks from a species
   annotation and RNA junctions (the 2026-11-27 rule). Remove `--flank-cds-cap`,
   `--flank-junction-on-exon`, `--force-junctions` and `--flank -1`.
 
-- Remove UniAnn and cnn-mamba contract fixtures, release packaging and the
+- Remove UniAnn and cnn-mamba contract fixtures and the
   validation reports; the example keeps only its compressed raw inputs.
 
 - Apply `--short-cds-filter` before deduplicating, so a removed model no longer

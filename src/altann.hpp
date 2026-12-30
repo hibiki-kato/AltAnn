@@ -206,6 +206,7 @@ struct Options {
     string report_filename;
     string models_filename;
     bool raw = false;
+    bool global_only = false;
 };
 
 struct Fasta { string id; vector<char> sequence; };

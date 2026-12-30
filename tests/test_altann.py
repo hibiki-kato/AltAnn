@@ -164,7 +164,7 @@ class DecoderTests(unittest.TestCase):
 
     def run_cli(self, strand, extra=(), check=True):
         output = self.work / f"{strand}.gff3"
-        args = [sys.executable, "-m", "altann", "decode"]
+        args = [sys.executable, "-m", "altann"]
         for key, path in self.inputs.items():
             args.extend(["--" + key, str(path)])
         if strand == "minus":
@@ -385,7 +385,7 @@ class DecoderTests(unittest.TestCase):
 
     def run_standalone(self, extra=(), name="decode", check=True):
         output = self.work / f"{name}.gff3"
-        command = [sys.executable, "-m", "altann", "decode"]
+        command = [sys.executable, "-m", "altann"]
         for key, path in self.inputs.items():
             command.extend(["--" + key, str(path)])
         command.extend(["--output", str(output), "--core", str(CORE),

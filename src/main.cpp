@@ -13,6 +13,7 @@ int integer_option(const string &value, const string &name) {
 void usage(ostream &out) {
     out << "Usage: altann-core FASTA EMISSIONS GT AG ATG STOP --output FILE --report FILE [options]\n"
         << "Decode the best path of one oriented sequence, then the best K paths around each of its genes.\n"
+        << "  --global-only      Write the global reference without local search.\n"
         << "  --k N              Fixed local K (default: adaptive, see --adaptive-k).\n"
         << "  --adaptive-k B,S,R,CAP  K = min(CAP, ceil(B + S (exp(R (exons - 1)) - 1))) by the\n"
         << "                     reference's CDS exon count (default 5,20,0.1,40).\n"
@@ -35,6 +36,7 @@ int main(int argc, char **argv) {
         Options options;
         for (int arg = 7; arg < argc; ++arg) {
             const string name = argv[arg];
+            if (name == "--global-only") { options.global_only = true; continue; }
             if (name == "--raw") { options.raw = true; continue; }
             if (arg + 1 >= argc) throw runtime_error("Missing value for " + name);
             const string value = argv[++arg];

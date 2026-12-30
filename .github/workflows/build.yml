@@ -24,19 +24,30 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: Use the runner's GCC with OpenMP on Intel Macs
-        if: matrix.platform == 'macos-amd64'
-        run: |
-          compiler=$(ls /usr/local/bin/g++-[0-9]* | sort -V | tail -1)
-          test -x "$compiler"
-          echo "CXX=$compiler" >> "$GITHUB_ENV"
       - name: Install macOS OpenMP
         if: matrix.platform == 'macos-arm64'
         run: brew install libomp
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Configure
+        run: |
+          serial=OFF
+          if [ "${{ matrix.platform }}" = macos-amd64 ]; then serial=ON; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DALTANN_SERIAL="$serial"
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
       - name: Install to a prefix
         run: |
           cmake --install build --prefix "$RUNNER_TEMP/altann"
-          "$RUNNER_TEMP/altann/bin/altann" --version
+          PYTHONDONTWRITEBYTECODE=1 "$RUNNER_TEMP/altann/bin/altann" --version
+      - name: Test the packaged global command
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python3 scripts/package_release.py --prefix "$RUNNER_TEMP/altann" --output "altann-$PLATFORM.tar.gz"
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "altann-$PLATFORM.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          python3 tests/check_global.py "$RUNNER_TEMP/unpacked/altann-$PLATFORM/bin/altann"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: altann-${{ matrix.platform }}
+          path: altann-*.tar.gz
+          if-no-files-found: error

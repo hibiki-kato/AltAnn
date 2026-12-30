@@ -27,7 +27,7 @@ class RawInputsTests(unittest.TestCase):
 
     def run_cli(self, inputs, name, both=False, reverse=False, extra=(), check=True):
         output = self.work / (name + '.gff3')
-        command = [sys.executable, '-m', 'altann', 'decode', '--core', str(CORE),
+        command = [sys.executable, '-m', 'altann', '--core', str(CORE),
                    '--k', '8', '--flank', '50', '--threads', '2', '--output', str(output)]
         for key, value in inputs.items():
             command.extend(['--' + key, str(value)])

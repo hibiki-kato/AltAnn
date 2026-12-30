@@ -1,19 +1,28 @@
 # AltAnn
 
-Alternative gene models from exact local K-best decoding.
+AltAnn finds the best gene structure across one oriented sequence. Request
+local K-best alternatives by adding `--k N` or `--k adaptive`.
 
-AltAnn decodes one DNA sequence from per-base coding scores and splice, start
-and stop site scores. It first finds the best gene structure over the whole
-sequence. Then it searches again around each predicted gene and reports the
-best K alternative structures there, with their score difference from the best
-path. A C++17 core does the decoding; a Python frontend (standard library
-only) prepares inputs and writes GFF3 in genome coordinates.
+## Run a prebuilt release
+
+Download the [release](https://github.com/hibiki-kato/AltAnn/releases/latest)
+for your operating system and CPU. Extract the archive and keep its directories
+together. You need Python 3.9+ and no compiler. The Intel Mac build is serial.
+
+```sh
+tar -xzf altann-linux-amd64.tar.gz
+altann-linux-amd64/bin/altann -f sequence.fna -c coding.tsv -s sites.tsv
+```
+
+This writes `sequence.fna.altann.gff` (GFF3). Use `-o FILE` to choose a path.
+Each call takes one FASTA record. For a reverse-complemented sequence with
+matching oriented probabilities, add `--reverse` to restore genome coordinates.
 
 AltAnn builds on **[UniAnn by Aleksey Zimin](https://github.com/alekseyzimin/UniAnn)**
 and inherits its **GPLv3** license; see [AUTHORS.md](AUTHORS.md) and
 [THIRD_PARTY.md](THIRD_PARTY.md).
 
-## Build
+## Build from source
 
 Requirements: a C++17 compiler with OpenMP, CMake, and Python 3.9 or later
 (Linux or macOS; on macOS run `brew install cmake libomp` first).
@@ -35,28 +44,27 @@ III from bundled PSAURON and site probabilities in about 15 seconds:
 
 ```sh
 python3 example/prepare_stranded_inputs.py
-bin/altann decode --input example/work/NC_003421.2 -a --threads 4 --output chr3.gff3
+bin/altann --k adaptive --input example/work/NC_003421.2 -a --threads 4 --output chr3.gff3
 ```
 
 ## Inputs
 
 AltAnn reads one FASTA record and scores for it in one of three forms.
 
-**CNN-Mamba probabilities** (one orientation). `altann prepare` converts a
-per-base frame-probability table and a site-probability table into decoder
-inputs without further calibration:
+**CNN-Mamba probabilities** (one orientation). Conversion is automatic.
+The three examples below use the same inputs.
 
 ```sh
-bin/altann prepare --fasta plus/sequence.fna --coding-frame plus/coding.tsv \
-  --scores plus/sites.tsv --output plus-inputs
-bin/altann decode --input plus-inputs --output plus.gff3
+bin/altann -f sequence.fna -c coding.tsv -s sites.tsv -o global.gff3
+bin/altann -f sequence.fna -c coding.tsv -s sites.tsv --k 10 -o fixed.gff3
+bin/altann -f sequence.fna -c coding.tsv -s sites.tsv --k adaptive -o adaptive.gff3
 ```
 
 **PSAURON and site probabilities** (both strands). With `-a`, AltAnn reverse
 complements the sequence and prepares scores for both strands itself:
 
 ```sh
-bin/altann decode -f chromosome.fna -p psauron_score.csv -s sites.tsv -a --output both.gff3
+bin/altann -f chromosome.fna -p psauron_score.csv -s sites.tsv -a --output both.gff3
 ```
 
 **Processed scores** (one orientation): `out.ps.txt` (emissions) and
@@ -71,8 +79,8 @@ by `--input DIR` or given one by one. For a reverse-complemented input, add
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--k N` | adaptive | Fixed number of local paths per reference gene. |
-| `--adaptive-k B,S,R,CAP` | `5,20,0.1,40` | Without `--k`, a gene with n CDS exons gets K = min(CAP, ⌈B + S(e^{R(n−1)} − 1)⌉): 5 for one exon, 10 for three, 35 for ten. |
+| `--k N` | global only | Fixed number of local paths per reference gene. |
+| `--k adaptive` | off | With (B,S,R,CAP) = (5,20,0.1,40), a gene with n CDS exons gets K = min(CAP, ⌈B + S(e^{R(n−1)} − 1)⌉): 5 for one exon, 10 for three, 35 for ten. |
 | `--flank N` | 1000 | Bases searched on each side of a reference gene. |
 | `--flank-annotation GFF` | | Set the flank from a species annotation (for example EviAnn): intron p90 + terminal CDS exon p90. Replaces `--flank`. |
 | `--junctions BED` | | With `--flank-annotation`: RNA junctions (EviAnn `genome.fna.junc.bed`) that leave a reference gene widen that side to their far end plus the terminal exon p90, if their reads reach 0.1 × the median of the gene's own introns; at most max(intron p99, flank). |
@@ -121,7 +129,7 @@ are attributes:
 | `kbest_splice_jaccard` | Shared donor and acceptor sites with the reference, \|∩\|/\|∪\| |
 
 Scores are log scores of whole paths, not probabilities; compare them within a
-locus. `out.gff3.tsv` lists every candidate before export filtering (in input
+locus. Only runs with `--k` write two extra files. `out.gff3.tsv` lists every candidate before export filtering (in input
 coordinates, with the search window and its `search_k`), and `out.gff3.json`
 records inputs, options, counts and times.
 

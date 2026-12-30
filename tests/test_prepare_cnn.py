@@ -1,8 +1,6 @@
-"""`altann prepare` against upstream UniAnn f126cc8 (no temperature) outputs."""
-import json
+"""CNN preprocessing against upstream UniAnn f126cc8 (no temperature) outputs."""
+from altann.preprocess import prepare_cnn
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -18,20 +16,15 @@ class PrepareCnnTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.work = Path(self.tmp.name)
 
-    def prepare(self, output, coding=DATA / "coding.tsv", scores=DATA / "sites.tsv", check=True):
-        command = [sys.executable, "-m", "altann", "prepare", "--fasta", str(DATA / "sequence.fna"),
-                   "--coding-frame", str(coding), "--output", str(output)]
-        if scores is not None:
-            command += ["--scores", str(scores)]
-        return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=check)
+    def prepare(self, output, coding=DATA / "coding.tsv", scores=DATA / "sites.tsv"):
+        return prepare_cnn(DATA / "sequence.fna", coding, output, scores)
 
     def test_matches_upstream_without_temperature(self):
         output = self.work / "prepared"
-        self.prepare(output)
+        metadata = self.prepare(output)
         for name in OUTPUTS:
             with self.subTest(name=name):
                 self.assertEqual((output / name).read_bytes(), (DATA / name).read_bytes())
-        metadata = json.loads((output / "prepare.json").read_text())
         self.assertIsNone(metadata["temperature"])
         self.assertEqual(metadata["factor"], 1003)
         self.assertEqual(metadata["seqid"], "cnn_fixture")
@@ -73,16 +66,15 @@ class PrepareCnnTests(unittest.TestCase):
             with self.subTest(name=name):
                 coding = self.work / f"{name}.tsv"
                 coding.write_text("".join(rows))
-                result = self.prepare(self.work / name, coding=coding, scores=None, check=False)
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("altann: error:", result.stderr)
+                with self.assertRaises(ValueError):
+                    self.prepare(self.work / name, coding=coding, scores=None)
 
     def test_rejects_nonempty_output(self):
         output = self.work / "used"
         output.mkdir()
         (output / "keep.txt").write_text("x")
-        result = self.prepare(output, check=False)
-        self.assertEqual(result.returncode, 2)
+        with self.assertRaises(ValueError):
+            self.prepare(output)
         self.assertEqual((output / "keep.txt").read_text(), "x")
 
 
