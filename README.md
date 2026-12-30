@@ -100,7 +100,8 @@ algorithm: a Viterbi search over segments. On human chr21+ the whole run
 
 A local path may contain several genes; only genes sharing a CDS base with the
 reference are reported, and paths giving the same transcripts are collapsed.
-The exporter then drops CDS of 150 bases or fewer and repeated intron chains
+The exporter drops one- and two-exon models with a CDS of 150 bases or fewer.
+Models with three or more exons have no length cutoff. It removes repeated intron chains
 within a locus. Ranks keep their decoder values, so a locus can show gaps and
 fewer than K models.
 

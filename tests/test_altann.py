@@ -252,7 +252,7 @@ class DecoderTests(unittest.TestCase):
             return rows
 
         models = [("locus1.reference.g1.t1", [(201, 350)]),
-                  ("locus1.k1.g1.t1", [(201, 347)]),
+                  ("locus1.k1.g1.t1", [(201, 275), (351, 425)]),
                   ("locus1.k2.g1.t1", [(301, 453)]),
                   ("locus1.k3.g1.t1", [(351, 503)]),
                   ("locus1.k4.g1.t1", [(1001, 1500)]),
@@ -268,9 +268,9 @@ class DecoderTests(unittest.TestCase):
         stats = convert(path, "s", "plus", out, self.work / "out.json", chromosome="s", offset=0,
                         length=2000, total=2000, k=6)
         self.assertEqual((stats["short_cds_transcripts"], stats["duplicate_transcripts"],
-                          stats["emitted_transcripts"]), (3, 1, 3))
+                          stats["emitted_transcripts"]), (2, 2, 3))
         ranks = re.findall(r"kbest_rank=(\d+)", out.read_text())
-        self.assertEqual(ranks, ["2", "4", "6"])
+        self.assertEqual(ranks, ["2", "4", "5"])
 
     def test_output_does_not_depend_on_threads(self):
         _, output, report = self.run_core("baseline")
