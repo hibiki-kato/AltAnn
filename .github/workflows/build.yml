@@ -8,10 +8,19 @@ permissions:
   contents: read
 jobs:
   build:
+    name: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-22.04, macos-15]
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-amd64
+          - runner: ubuntu-22.04-arm
+            platform: linux-arm64
+          - runner: macos-15-intel
+            platform: macos-amd64
+          - runner: macos-15
+            platform: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
