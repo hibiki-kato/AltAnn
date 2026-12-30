@@ -17,7 +17,15 @@ build/%.o: src/%.cpp src/altann.hpp
 build/altann-core: $(OBJECTS)
 	$(CXX) $(CXXFLAGS) $(OPENMP) $(OBJECTS) $(LDFLAGS) -o $@
 
-test: all
+CPP_TESTS := search ranking score_models spliced_codons adaptive_k
+LIBRARY_OBJECTS := $(filter-out build/main.o build/local.o build/score.o,$(OBJECTS))
+
+# Unit tests that include local.cpp or score.cpp compile them with the test.
+build/test_%: tests/test_%.cpp $(LIBRARY_OBJECTS) src/altann.hpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(OPENMP) -Isrc $< $(LIBRARY_OBJECTS) $(LDFLAGS) -o $@
+
+test: all $(addprefix build/test_,$(CPP_TESTS))
+	set -e; for t in $(CPP_TESTS); do ./build/test_$$t; done
 	$(PYTHON) -m unittest discover -s tests -v
 
 # The launcher resolves the Python frontend relative to its installation prefix.

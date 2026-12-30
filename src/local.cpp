@@ -63,6 +63,21 @@ vector<LocalKBestCandidate> rank_annotations(
     for (const auto &path : paths) {
         if (raw) ++rank_count;
         auto anns = build_transcript_annotations(path.path, seqid);
+        // Start scores follow the path's N -> E switches. Match them to genes by
+        // start codon, so a gene the builder drops cannot shift later scores.
+        vector<int> gene_starts;
+        {
+            const auto &starts = path.path.run_starts();
+            const auto &states = path.path.run_states();
+            for (size_t r = 1; r < states.size(); ++r)
+                if (states[r - 1] == 0 && is_exon(states[r]))
+                    gene_starts.push_back(codon_start_0based(starts[r]));
+        }
+        const auto start_score_of = [&](const TranscriptAnnotation &ann) {
+            for (size_t i = 0; i < gene_starts.size() && i < path.start_scores.size(); ++i)
+                if (gene_starts[i] == ann.genomic_start_0based) return path.start_scores[i];
+            return NEG_INF;
+        };
         vector<size_t> retained;
         size_t overlapping = 0;
         for (size_t j = 0; j < anns.size(); ++j) {
@@ -88,8 +103,7 @@ vector<LocalKBestCandidate> rank_annotations(
             cand.rank = rank_count;
             cand.score = path.score;
             cand.score_delta = path.score - ref_fixed_score;
-            cand.actual_start_score = j < path.start_scores.size()
-                ? path.start_scores[j] : NEG_INF;
+            cand.actual_start_score = start_score_of(ann);
             // Preserve original path membership and start-score indexing even
             // when unrelated genes were omitted from the exported annotation.
             cand.genes_in_path = static_cast<int>(anns.size());
