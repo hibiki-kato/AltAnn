@@ -2,24 +2,24 @@
 import argparse
 import csv
 import json
-import math
 import os
 from pathlib import Path
-import platform
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
 
 from . import __version__
-from .convert import SEGMENT, convert
+from .convert import convert
+from .inputs import FILE_KEYS, coordinates, job_from_args, protect_inputs
+from .preprocess import DEFAULT_MULT, prepare_cnn, prepare_raw
+from .runtime import CORE_INPUTS, find_core, run_core, thread_count
+from .strands import prepare_both, score_paths
 from .flank import flank_rule, write_junctions
 
-ROOT = Path(__file__).resolve().parent.parent
 ADAPTIVE_K = '5,20,0.1,40'
-FILE_KEYS = ('fasta', 'psauron', 'scores', 'emissions', 'gt', 'ag', 'atg', 'stop')
 FILE_HELP = {
+    'coding': 'Oriented CNN-Mamba probability table.',
     'fasta': 'FASTA containing exactly one sequence.',
     'psauron': 'PSAURON CSV with all frame probabilities (PSAURON -a).',
     'scores': 'Site probability table: chrom pos strand type motif prob [rescaled_prob].',
@@ -36,8 +36,7 @@ def parser():
                                 epilog="Use altann score --help to score existing annotations.")
     d.add_argument('--version', action='version', version=f'AltAnn {__version__}')
     add_input_arguments(d)
-    d.add_argument('-c', '--coding', '--coding-frame', type=Path, help='Oriented CNN-Mamba probability table.')
-    d.add_argument('-m', '--mult', type=float, default=2.71828182845905,
+    d.add_argument('-m', '--mult', type=float, default=DEFAULT_MULT,
                    help='Site probability multiplier before logarithmic scaling, between 1 and 100 (default: exp(1)).')
     d.add_argument('-a', '--all-prob', dest='both_strands', action='store_true',
                    help='Decode both strands from the original FASTA and strand-tagged scores or six-frame probabilities.')
@@ -58,20 +57,18 @@ def parser():
 
 def score_parser():
     s = argparse.ArgumentParser(prog='altann score', description='Score supplied CDS models against the global path.')
-    add_input_arguments(s, require_output=True, keys=tuple(k for k in FILE_KEYS if k not in ('psauron', 'scores')))
+    add_input_arguments(s, require_output=True, keys=CORE_INPUTS)
     s.add_argument('--models', required=True, type=Path,
                    help='GFF3/GTF-like annotation whose transcript CDS chains are scored; only models on this sequence and orientation are used.')
-    s.set_defaults(both_strands=False, mult=2.71828182845905, psauron=None, scores=None)
+    s.set_defaults(both_strands=False, mult=DEFAULT_MULT, psauron=None, scores=None, coding=None)
     return s
 
 
 def add_input_arguments(d, keys=FILE_KEYS, *, require_output=False):
     d.add_argument('--input', type=Path, help='Directory containing exactly one sequence and its scores; prefer processed out.ps.txt when present.')
+    aliases = {'fasta': ('-f',), 'psauron': ('-p',), 'scores': ('-s',), 'coding': ('-c', '--coding-frame')}
     for key in keys:
-        names = ('--' + key.replace('_', '-'),)
-        if key in ('fasta', 'psauron', 'scores'):
-            names += ({'fasta': '-f', 'psauron': '-p', 'scores': '-s'}[key],)
-        d.add_argument(*names, type=Path, help=FILE_HELP[key])
+        d.add_argument('--' + key, *aliases.get(key, ()), type=Path, help=FILE_HELP[key])
     d.add_argument('--reverse', action='store_true', help='Input is already reverse complemented; map output coordinates back and use the negative strand.')
     d.add_argument('--seqid', help='Chromosome identifier used in exported GFF3.')
     d.add_argument('--offset', type=int, help='Zero-based segment start in the original chromosome.')
@@ -80,135 +77,6 @@ def add_input_arguments(d, keys=FILE_KEYS, *, require_output=False):
     d.add_argument('--threads', default='auto', help='Native worker count or auto (available CPUs).')
     d.add_argument('--core', type=Path, help='Path to altann-core.')
     d.add_argument('-o', '--output', required=require_output, type=Path, help='Output file' if require_output else 'Default: FASTA.altann.gff')
-
-
-def unique(directory, patterns, label, required=False):
-    found = sorted({p.resolve() for pattern in patterns for p in directory.glob(pattern) if p.is_file()})
-    if len(found) > 1:
-        raise ValueError(f'Ambiguous {label} in {directory}; specify its path explicitly: {found}')
-    if required and not found:
-        raise ValueError(f'Missing {label} in {directory}')
-    return found[0] if found else None
-
-
-def job_from_args(args):
-    if args.both_strands and args.reverse:
-        raise ValueError('--reverse cannot be combined with --all-prob')
-    job = {key: getattr(args, key).resolve() if getattr(args, key) else None
-           for key in FILE_KEYS}
-    directory = args.input.resolve() if args.input else (job['fasta'].parent if job['fasta'] else None)
-    if directory is None:
-        raise ValueError('Supply --input or --fasta with its matching score files')
-    if not directory.is_dir():
-        raise ValueError(f'Input directory does not exist: {directory}')
-    if not job['fasta']:
-        job['fasta'] = unique(directory, ('*.fa', '*.fasta', '*.fna'), 'FASTA', True)
-    processed = ('emissions', 'gt', 'ag', 'atg', 'stop')
-    if getattr(args, 'coding', None):
-        if args.input or args.both_strands or job['psauron'] or any(job[key] for key in processed):
-            raise ValueError('Use -c with one oriented FASTA and site table only')
-        if not job['scores']:
-            raise ValueError('-c requires -s')
-        job['coding'] = args.coding.resolve()
-        if not job['coding'].is_file():
-            raise ValueError(f'Missing coding file: {args.coding}')
-    elif job['psauron'] or job['scores'] or (
-            not any(job[key] for key in processed) and not (directory / 'out.ps.txt').is_file()):
-        if any(job[key] for key in processed):
-            raise ValueError('PSAURON/site probabilities cannot be combined with processed score arguments')
-        if not math.isfinite(args.mult) or not 1 <= args.mult <= 100:
-            raise ValueError('--mult must be a finite number between 1 and 100')
-        if not job['psauron']:
-            job['psauron'] = unique(directory, ('psauron_score.csv',), 'PSAURON scores', True)
-        if not job['scores']:
-            job['scores'] = unique(directory, ('sites*.tsv', '*_sites.tsv', 'scores.txt'), 'site probabilities', True)
-    else:
-        for key, filename in [('emissions', 'out.ps.txt'), ('gt', 'out.gt.txt'),
-                              ('ag', 'out.ag.txt'), ('atg', 'out.atg.txt'), ('stop', 'out.stop.txt')]:
-            if not job[key]:
-                job[key] = unique(directory, (filename,), key, True)
-    for key in FILE_KEYS:
-        if job[key] and not job[key].is_file():
-            raise ValueError(f'Missing {key} file: {job[key]}')
-    job.update(strand='minus' if args.reverse else 'plus', seqid=args.seqid,
-               offset=args.offset, sequence_length=args.sequence_length, mult=args.mult)
-    return job
-
-
-def coordinates(job):
-    """Read one oriented sequence and determine its original genomic interval."""
-    header, length = None, 0
-    with job['fasta'].open() as handle:
-        for line in handle:
-            if line.startswith('>'):
-                if header is not None:
-                    raise ValueError('Each job requires exactly one FASTA record')
-                parts = line[1:].split()
-                if not parts:
-                    raise ValueError('FASTA header has no sequence identifier')
-                header = parts[0]
-            elif line.strip():
-                if header is None:
-                    raise ValueError('Sequence found before FASTA header')
-                length += len(''.join(line.split()))
-    if not header or not length:
-        raise ValueError('Empty FASTA sequence')
-    match = SEGMENT.fullmatch(header)
-    if match:
-        seqid, offset, end, total = match.groups()
-        offset, end, total = int(offset), int(end), int(total)
-        if end - offset != length:
-            raise ValueError(f'Segment header disagrees with FASTA length: {header}')
-    else:
-        seqid, offset, total = header, 0, length
-    seqid = job.get('seqid') or seqid
-    offset = int(job['offset']) if job.get('offset') not in (None, '') else offset
-    total = int(job['sequence_length']) if job.get('sequence_length') not in (None, '') else total
-    if not 0 <= offset < offset + length <= total:
-        raise ValueError('Invalid offset, sequence length, or segment bounds')
-    return dict(chromosome=seqid, offset=offset, length=length, total=total,
-                segmented=bool(match) or offset != 0 or offset + length != total), job.get('segment') or job.get('id') or header
-
-
-def run_process(command, log, cwd):
-    with log.open('w') as handle:
-        result = subprocess.run([str(x) for x in command], cwd=cwd, stdout=handle, stderr=subprocess.STDOUT)
-    if result.returncode:
-        # Keep errors useful without printing an enormous native trace.
-        with log.open('rb') as handle:
-            handle.seek(max(0, log.stat().st_size - 6000))
-            tail = handle.read().decode(errors='replace')
-        raise ValueError(f'Command failed ({result.returncode}): {command[0]}\n{tail}')
-
-
-def thread_count(args):
-    threads = (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1) if args.threads == 'auto' else int(args.threads)
-    if threads < 1:
-        raise ValueError('Thread count must be positive')
-    return threads
-
-
-def platform_key():
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    os_name = {'darwin': 'macos', 'linux': 'linux'}.get(system, system)
-    cpu = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(machine, machine)
-    return f'{os_name}-{cpu}'
-
-
-def find_core(args):
-    key = platform_key()
-    if args.core is not None:
-        core = args.core
-    elif ROOT.parent.name == 'share' and not (ROOT / 'bin' / 'altann').exists():
-        core = ROOT.parent.parent / 'bin' / 'altann-core'
-    else:
-        core = ROOT / 'prebuilt' / key / 'bin' / 'altann-core'
-        if not core.is_file():
-            core = ROOT / 'build' / 'altann-core'
-    if not core.is_file() or not os.access(core, os.X_OK):
-        raise ValueError(f'No executable decoder for {key} at {core}. Build from source or specify --core PATH.')
-    return core.resolve()
 
 
 def parse_k(value):
@@ -228,12 +96,16 @@ def search_options(k):
     return ['--k', k], k
 
 
-def cnn_job(job, directory):
-    from .preprocess import prepare_cnn
-    metadata = prepare_cnn(job['fasta'], job['coding'], directory, job['scores'], job['mult'])
-    return dict(job, scores=None, coding=None, source_inputs=metadata,
-                emissions=directory / 'out.ps.txt', gt=directory / 'out.gt.txt',
-                ag=directory / 'out.ag.txt', atg=directory / 'out.atg.txt', stop=directory / 'out.stop.txt')
+def oriented_jobs(job, directory, both):
+    if job['coding']:
+        metadata = prepare_cnn(job['fasta'], job['coding'], directory, job['scores'], job['mult'])
+        return [dict(job, source_inputs=metadata, **score_paths(directory))]
+    if job['psauron'] or both:
+        coordinates(job)
+        if job['psauron']:
+            return prepare_raw(job, directory, both=both)
+        return prepare_both(job, directory)
+    return [job]
 
 
 def decode_orientation(job, core, work, threads, search, *, k=0, raw=False, overlap=4_000_000, margin=20_000):
@@ -242,12 +114,9 @@ def decode_orientation(job, core, work, threads, search, *, k=0, raw=False, over
     work.mkdir()
     paths = work / 'paths.gff'
     report = paths.with_suffix('.tsv')
-    command = [core, job['fasta'], *(job[key] for key in ('emissions', 'gt', 'ag', 'atg', 'stop')),
-               '--threads', threads, '--output', paths, '--report', report, *search]
     if raw:
-        command.append('--raw')
-    log = work / 'decoder.log'
-    run_process(command, log, work)
+        search.append('--raw')
+    log = run_core(core, job, threads, work, '--output', paths, '--report', report, *search)
     with log.open() as handle:
         for line in handle:
             if line.startswith('search_stats'):
@@ -294,10 +163,7 @@ def decode(args):
     targets = [output]
     if local:
         targets.extend([Path(str(output)+'.tsv'), Path(str(output)+'.json')])
-    inputs = {Path(v).resolve() for k, v in job.items() if k in (*FILE_KEYS, 'coding') and v}
-    inputs.update(p.resolve() for p in (args.flank_annotation, args.junctions) if p)
-    if any(t in inputs or (t.exists() and any(t.samefile(p) for p in inputs)) for t in targets):
-        raise ValueError('Output paths must not overwrite input files')
+    protect_inputs(job, targets, args.flank_annotation, args.junctions)
     output.parent.mkdir(parents=True, exist_ok=True)
     if local:
         metadata = dict(version=__version__, command=sys.argv, threads=threads,
@@ -307,18 +173,7 @@ def decode(args):
                         junctions=str(args.junctions.resolve()) if args.junctions else None, jobs=[])
     with tempfile.TemporaryDirectory(prefix='.altann-', dir=output.parent) as temp:
         temp = Path(temp)
-        if job.get('coding'):
-            jobs = [cnn_job(job, temp / 'inputs')]
-        elif job['psauron']:
-            from .preprocess import prepare_raw
-            coordinates(job)
-            jobs = prepare_raw(job, temp / 'inputs', both=args.both_strands)
-        elif args.both_strands:
-            from .strands import prepare_both
-            coordinates(job)
-            jobs = prepare_both(job, temp / 'inputs')
-        else:
-            jobs = [job]
+        jobs = oriented_jobs(job, temp / 'inputs', args.both_strands)
         database = sqlite3.connect(temp / 'merge.sqlite')
         database.execute('CREATE TABLE models (seqid TEXT, start INTEGER, finish INTEGER, strand TEXT, id TEXT, body TEXT)')
         report_path = temp / 'combined.tsv'

@@ -5,7 +5,7 @@ import math
 import re
 import sys
 
-from .strands import COMPLEMENT, SCORES, read_sequence
+from .strands import COMPLEMENT, read_sequence, score_paths
 
 
 STOP = -1e6
@@ -184,22 +184,27 @@ def write_coding_emissions(sequence, seqid, source, path):
         raise ValueError(f'Coding table has {n} rows; FASTA length is {length}')
 
 
-def write_site_scores(scores, seqid, length, multiplier, directory):
-    """Write UniAnn's sparse site scores for the + rows of one oriented sequence."""
-    maximum = 0.0
-    for _, _, kind, value in site_rows(scores, seqid, length, ('+',)):
+def donor_scales(scores, seqid, length, strands, multiplier):
+    """Scale each strand by its strongest donor. Omit strands without a positive donor."""
+    if not math.isfinite(multiplier) or not 1 <= multiplier <= 100:
+        raise ValueError('Multiplier must be between 1 and 100')
+    maxima = {strand: 0.0 for strand in strands}
+    for strand, _, kind, value in site_rows(scores, seqid, length, strands):
         if kind == 'gt':
-            maximum = max(maximum, math.log(value * multiplier + 1e-10))
-    if maximum <= 0:
-        raise ValueError('No donor has a positive rescaled score; UniAnn would reject these site scores')
-    factor = math.floor(1000 / maximum + .5)
+            maxima[strand] = max(maxima[strand], math.log(value * multiplier + 1e-10))
+    return {strand: (value, math.floor(1000 / value + .5))
+            for strand, value in maxima.items() if value > 0}
+
+
+def write_site_scores(scores, seqid, length, multiplier, destinations):
+    """Stream the site table into one or both oriented sets of decoder files."""
     with ExitStack() as stack:
-        handles = {kind: stack.enter_context((directory / f'out.{kind}.txt').open('w'))
-                   for kind in SITE_TYPES.values()}
-        for _, position, kind, value in site_rows(scores, seqid, length, ('+',)):
-            score = math.log(value * multiplier + 1e-10) * factor
-            handles[kind].write(f'{position - 1}\t{score:.15g}\n')
-    return maximum, factor
+        handles = {(strand, kind): stack.enter_context(paths[kind].open('w'))
+                   for strand, (paths, _) in destinations.items() for kind in SITE_TYPES.values()}
+        for strand, position, kind, value in site_rows(scores, seqid, length, destinations):
+            native_position = position - 1 if strand == '+' else length - position
+            score = math.log(value * multiplier + 1e-10) * destinations[strand][1]
+            handles[strand, kind].write(f'{native_position}\t{score:.15g}\n')
 
 
 def prepare_cnn(fasta, coding, directory, scores=None, multiplier=DEFAULT_MULT):
@@ -217,7 +222,11 @@ def prepare_cnn(fasta, coding, directory, scores=None, multiplier=DEFAULT_MULT):
                     temperature=None, frame_convention='class j at 0-based row n -> absolute frame (n - j) mod 3',
                     emission_reference='UniAnn f126cc8 convert_coding_frame.pl with ChimAnn column rotation')
     if scores is not None:
-        maximum, factor = write_site_scores(scores, seqid, length, multiplier, directory)
+        scales = donor_scales(scores, seqid, length, ('+',), multiplier)
+        if not scales:
+            raise ValueError('No donor has a positive rescaled score')
+        maximum, factor = scales['+']
+        write_site_scores(scores, seqid, length, multiplier, {'+': (score_paths(directory), factor)})
         metadata.update(scores=str(scores.resolve()), multiplier=multiplier,
                         maximum_donor_log_score=maximum, factor=factor)
     return metadata
@@ -228,21 +237,13 @@ def prepare_raw(job, directory, both=True):
     header, sequence = read_sequence(job['fasta'])
     seqid, length = header[1:].split()[0], len(sequence)
     frames = read_frames(job['psauron'], seqid, both)
-    try:
-        multiplier = float(job.get('mult', DEFAULT_MULT))
-    except (TypeError, ValueError) as error:
-        raise ValueError('Multiplier must be between 1 and 100') from error
-    if not math.isfinite(multiplier) or not 1 <= multiplier <= 100:
-        raise ValueError('Multiplier must be between 1 and 100')
+    multiplier = job.get('mult', DEFAULT_MULT)
     strands = ('+', '-') if both else ('+',)
-    maximum = {strand: 0.0 for strand in strands}
-    for strand, _, kind, value in site_rows(job['scores'], seqid, length, strands):
-        if kind == 'gt':
-            maximum[strand] = max(maximum[strand], math.log(value * multiplier + 1e-10))
+    scales = donor_scales(job['scores'], seqid, length, strands, multiplier)
     directory.mkdir()
     jobs, prepared = [], {}
     for strand in strands:
-        if maximum[strand] <= 0:
+        if strand not in scales:
             print(f'Skipping {strand} strand: no donor with a positive rescaled score', file=sys.stderr)
             continue
         orientation = ('plus' if strand == '+' else 'minus') if both else job.get('strand', 'plus')
@@ -251,18 +252,10 @@ def prepare_raw(job, directory, both=True):
         oriented = sequence if strand == '+' else sequence.translate(COMPLEMENT)[::-1]
         item = dict(job, fasta=work / 'sequence.fna', strand=orientation,
                     source_inputs={key: job[key] for key in ('fasta', 'psauron', 'scores')})
-        item.update({key: work / f'out.{"ps" if key == "emissions" else key}.txt' for key in SCORES})
+        item.update(score_paths(work))
         item['fasta'].write_text(header + '\n' + oriented + '\n')
         write_emissions(oriented, frames[strand], item['emissions'])
-        prepared[strand] = (item, math.floor(1000 / maximum[strand] + .5))
+        prepared[strand] = (item, scales[strand][1])
         jobs.append(item)
-    with ExitStack() as stack:
-        handles = {(strand, kind): stack.enter_context(item[kind].open('w'))
-                   for strand, (item, _) in prepared.items() for kind in SITE_TYPES.values()}
-        for strand, position, kind, value in site_rows(job['scores'], seqid, length, strands):
-            if strand not in prepared:
-                continue
-            native_position = position - 1 if strand == '+' else length - position
-            score = math.log(value * multiplier + 1e-10) * prepared[strand][1]
-            handles[strand, kind].write(f'{native_position}\t{score:.15g}\n')
+    write_site_scores(job['scores'], seqid, length, multiplier, prepared)
     return jobs

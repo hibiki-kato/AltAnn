@@ -16,7 +16,8 @@ import time
 from urllib.parse import unquote
 
 from . import __version__
-from .cli import coordinates, find_core, job_from_args, run_process, thread_count
+from .inputs import coordinates, job_from_args, protect_inputs
+from .runtime import CORE_INPUTS, find_core, run_core, thread_count
 
 CORE_COLUMNS = ('status', 'reason', 'failed_position_1based', 'model_score', 'reference_score',
                 'delta', 'window_start_1based', 'window_end_1based', 'replaced_start_1based',
@@ -80,10 +81,7 @@ def score(args):
     minus = job['strand'] == 'minus'
     output = args.output.resolve()
     meta_path = Path(str(output) + '.json')
-    inputs = {Path(v).resolve() for k, v in job.items() if k in ('fasta', 'emissions', 'gt', 'ag', 'atg', 'stop') and v}
-    inputs.add(args.models.resolve())
-    if any(t in inputs for t in (output, meta_path)):
-        raise ValueError('Output paths must not overwrite input files')
+    protect_inputs(job, (output, meta_path), args.models)
 
     counts = Counter()
     selected = []
@@ -118,10 +116,8 @@ def score(args):
             for index, (_, _, _, local) in enumerate(selected):
                 handle.write(f'm{index}\t' + ','.join(f'{s}-{e}' for s, e in local) + '\n')
         raw = temp / 'scores.tsv'
-        command = [core, job['fasta'], *(job[k] for k in ('emissions', 'gt', 'ag', 'atg', 'stop')),
-                   '--flank', args.flank, '--threads', threads,
-                   '--score-models', table, '--output', raw]
-        run_process(command, temp / 'core.log', temp)
+        run_core(core, job, threads, temp, '--flank', args.flank,
+                 '--score-models', table, '--output', raw)
         with raw.open() as handle:
             rows = {row['model_id']: row for row in csv.DictReader(handle, delimiter='\t')}
         staged = temp / 'result.tsv'
@@ -147,7 +143,7 @@ def score(args):
                         reverse=args.reverse, models=str(args.models.resolve()),
                         reference_mode='exact',
                         inputs={k: str(v) for k, v in job.items()
-                                if k in ('fasta', 'emissions', 'gt', 'ag', 'atg', 'stop') and v},
+                                if k in CORE_INPUTS and v},
                         coordinates=coords, counts=dict(counts), seconds=time.monotonic() - started)
         staged_meta = temp / 'metadata.json'
         staged_meta.write_text(json.dumps(metadata, indent=2) + '\n')
