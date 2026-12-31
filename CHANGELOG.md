@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1
+
+Output is byte-identical to 0.4.0 on the S. pombe example.
+
+- Match each candidate's `actual_start_score` to its gene by start codon, not by
+  gene index, so a gene dropped while building annotations cannot shift the
+  start scores of later genes in its path (#30).
+- `make test` also builds and runs the five C++ unit tests (#30).
+- Releases are made by pushing a `vX.Y.Z` tag: the release workflow builds the
+  four platforms, publishes the archives with `SHA256SUMS`, and commits the same
+  cores to `prebuilt/` as `prebuilt: vX.Y.Z` (#31).
+- Pull requests from this repository squash-merge by themselves once checks pass
+  and review threads are resolved (#31).
+- The README covers only running AltAnn; option, output and build details moved
+  to `docs/usage.md`. The packaging script moved to `.github/scripts/` (#31).
+
 ## 0.4.0
 
 - Replace both decoders by one exact segment search (`src/search.cpp`): Viterbi
