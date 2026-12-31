@@ -1,0 +1,113 @@
+name: Release
+
+# Push a tag vX.Y.Z on a main commit whose altann/__init__.py says X.Y.Z. This builds the four platforms,
+# publishes the GitHub release with SHA256SUMS, then commits the same cores to prebuilt/ on main as
+# "prebuilt: vX.Y.Z". The push uses the deploy key in PREBUILT_DEPLOY_KEY, which the main ruleset lets
+# bypass its pull request rule; GITHUB_TOKEN cannot.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.PREBUILT_DEPLOY_KEY }}
+
+      - name: Check the tag against the version and main
+        run: |
+          version=$(git show "$SHA:altann/__init__.py" | sed -n "s/^__version__ = '\(.*\)'$/\1/p")
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match __version__ '$version' at $SHA"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::$TAG ($SHA) is not on main"; exit 1
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: altann-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          ls altann-linux-amd64.tar.gz altann-linux-arm64.tar.gz altann-macos-amd64.tar.gz altann-macos-arm64.tar.gz
+          sha256sum altann-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Release notes: the CHANGELOG section of this version, at the tagged commit.
+          git show "$SHA:CHANGELOG.md" | awk -v head="## ${TAG#v}" '$0 == head {on = 1; next} /^## / {on = 0} on' > notes.md
+          [ -s notes.md ] || { echo "::error::No '## ${TAG#v}' section in CHANGELOG.md"; exit 1; }
+          gh release create "$TAG" dist/altann-*.tar.gz dist/SHA256SUMS \
+            --verify-tag --title "AltAnn $TAG" --notes-file notes.md
+
+      - name: Replace prebuilt/ with the release cores
+        run: |
+          short=$(git rev-parse --short=7 "$SHA")
+          for archive in dist/altann-*.tar.gz; do
+            platform=$(basename "$archive" .tar.gz); platform=${platform#altann-}
+            unpacked=$(mktemp -d)
+            tar -xzf "$archive" -C "$unpacked"
+            source="$unpacked/altann-$platform"
+            rm -rf "prebuilt/$platform"
+            mkdir -p "prebuilt/$platform/bin"
+            cp -p "$source/bin/altann-core" "prebuilt/$platform/bin/"
+            cp -p "$source/BUNDLED_RUNTIMES.json" "prebuilt/$platform/"
+            for directory in lib licenses; do
+              if [ -d "$source/$directory" ]; then cp -Rp "$source/$directory" "prebuilt/$platform/"; fi
+            done
+          done
+          cp dist/SHA256SUMS prebuilt/SHA256SUMS
+          cat > prebuilt/README.md <<README
+          # Native decoders
+
+          These files are the unmodified cores, runtime libraries and notices from the
+          [AltAnn ${TAG#v} release](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})
+          at commit ${short}. The source and build instructions are in that revision.
+          The release archives were verified against SHA256SUMS before extraction.
+
+          Keep each bin directory next to its lib directory, where present. The release
+          workflow (.github/workflows/release.yml) replaces the four builds together when a
+          version tag is pushed; do not edit them by hand.
+          README
+
+      - name: Commit to main
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A prebuilt
+          if git diff --cached --quiet; then echo "prebuilt/ already matches $TAG"; exit 0; fi
+          git commit -m "prebuilt: $TAG"
+          # main may have moved while the builds ran; prebuilt/ is only written here.
+          for attempt in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1

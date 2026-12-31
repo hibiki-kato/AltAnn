@@ -1,0 +1,27 @@
+name: Enable auto-merge
+
+# Every pull request from a branch of this repository squash-merges by itself once the main ruleset is
+# satisfied: the four platform builds pass and every review conversation (including Copilot's) is resolved.
+# Draft pull requests are skipped until they are marked ready. To stop one: gh pr merge <number> --disable-auto
+
+# pull_request_target runs this file as it is on main, so a pull request cannot change the job that holds the
+# write token. The job never checks out pull request code.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enable auto-merge with a squash commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR"
